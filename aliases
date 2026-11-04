@@ -1,0 +1,27 @@
+# /etc/slackdep/aliases
+#
+# Dependências que o SBo declara com um nome, mas que no Slackware existem
+# com outro. Formato: nome-no-SBo  nome-real
+#
+# Regras automáticas já cobrem os casos comuns, sem precisar listar aqui:
+#   python3-X  -> python-X     (e com _ trocado por -)
+#   nome_x     -> nome-x       (e vice-versa)
+#
+# Uma dependência só é trocada pelo alias se o nome real estiver instalado,
+# num repositório do slackpkg ou na própria árvore do SBo.
+
+protobuf3               protobuf
+python3-setuptools-opt  python-setuptools
+
+# Nomes diferentes no Slackware -current
+python3-setuptools-scm-opt  python-setuptools_scm
+python3-cython-opt          Cython
+sphinx-rtd-theme            python-sphinx_rtd_theme
+polkit-qt6-1                polkit-qt-1
+vips                        libvips
+wkhtmltopdf                 wkhtmltox
+adobe-source-code-pro-font  font-adobe-source-code-pro-otf
+
+# Módulos que o Python >= 3.11 já traz na biblioteca padrão
+python3-tomli-opt           python3
+python3-exceptiongroup      python3

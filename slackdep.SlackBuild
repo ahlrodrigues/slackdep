@@ -1,0 +1,43 @@
+#!/bin/bash
+#
+# Slackware build script for slackdep
+#
+# Copyright (C) 2026 Antonio Henrique
+# GPL versão 2 ou posterior.
+
+cd "$(dirname "$0")" ; CWD=$(pwd)
+
+PRGNAM=slackdep
+VERSION=${VERSION:-$(sed -n 's/^VERSION=//p' "$CWD/slackdep")}
+BUILD=${BUILD:-1}
+TAG=${TAG:-_ahlr}
+PKGTYPE=${PKGTYPE:-txz}
+ARCH=noarch
+
+TMP=${TMP:-/tmp/ahlr}
+PKG=$TMP/package-$PRGNAM
+OUTPUT=${OUTPUT:-/tmp}
+
+set -e
+
+rm -rf "$PKG"
+mkdir -p "$TMP" "$PKG" "$OUTPUT"
+
+install -Dm755 "$CWD/slackdep"          "$PKG/usr/sbin/slackdep"
+install -Dm644 "$CWD/core-functions.sh" "$PKG/usr/libexec/slackdep/core-functions.sh"
+install -Dm644 "$CWD/index.awk"         "$PKG/usr/libexec/slackdep/index.awk"
+install -Dm644 "$CWD/slackdep.conf"     "$PKG/etc/slackdep/slackdep.conf.new"
+install -Dm644 "$CWD/aliases"           "$PKG/etc/slackdep/aliases.new"
+mkdir -p "$PKG/var/lib/slackdep" "$PKG/var/cache/slackdep"
+
+mkdir -p "$PKG/usr/doc/$PRGNAM-$VERSION"
+cp -a "$CWD/README.md" "$CWD/LICENSE" "$PKG/usr/doc/$PRGNAM-$VERSION"
+cat "$CWD/$PRGNAM.SlackBuild" > "$PKG/usr/doc/$PRGNAM-$VERSION/$PRGNAM.SlackBuild"
+
+mkdir -p "$PKG/install"
+cat "$CWD/slack-desc" > "$PKG/install/slack-desc"
+cat "$CWD/doinst.sh"  > "$PKG/install/doinst.sh"
+
+cd "$PKG"
+chown -R root:root .
+/sbin/makepkg -l y -c n "$OUTPUT/$PRGNAM-$VERSION-$ARCH-$BUILD$TAG.$PKGTYPE"

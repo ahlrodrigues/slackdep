@@ -1,0 +1,105 @@
+#!/bin/bash
+#
+# slackdep - gerenciador de dependências para SlackBuilds (SlackBuilds.org)
+#
+# Inspirado no slackpkg / slackpkg+: lê as árvores do SBo (Ponce/-current e
+# oficial 15.0), resolve o REQUIRES dos .info, compila na ordem certa,
+# instala/remove e acompanha o que foi instalado como dependência.
+#
+# Copyright (C) 2026 Antonio Henrique
+#
+# This program is free software; you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation; either version 2 of the License, or
+# (at your option) any later version.
+#
+
+VERSION=0.1.0
+PATH=/bin:/usr/bin:/sbin:/usr/sbin
+export LC_COLLATE=C
+
+CONF=${CONF:-/etc/slackdep}
+SELF=$(readlink -f "$0")
+SELFDIR=${SELF%/*}
+
+# Executando direto do diretório do projeto usa as funções locais
+if [ -r "$SELFDIR/core-functions.sh" ]; then
+	LIBDIR=$SELFDIR
+else
+	LIBDIR=/usr/libexec/slackdep
+fi
+
+. "$LIBDIR/core-functions.sh"
+
+load_config
+
+#========================================================================
+# LINHA DE COMANDO
+#
+# Opções no estilo do slackpkg (-opcao=valor), em qualquer posição.
+#
+CMD=""
+ARGS=()
+while [ $# -gt 0 ]; do
+	case "$1" in
+		-tree=*)           TREE=${1#*=} ;;
+		-binary=on|-binary=off)       USE_BINARY=${1#*=} ;;
+		-deep=on|-deep=off)           DEEP=${1#*=} ;;
+		-force=on|-force=off)         FORCE=${1#*=} ;;
+		-checkmd5=on|-checkmd5=off)   CHECKMD5=${1#*=} ;;
+		-keep_build=on|-keep_build=off) KEEP_BUILD=${1#*=} ;;
+		-batch=on|-batch=off)         BATCH=${1#*=} ;;
+		-default_answer=y|-default_answer=yes|-default_answer=s|-default_answer=sim) DEFAULT_ANSWER=y ;;
+		-default_answer=n|-default_answer=no|-default_answer=nao) DEFAULT_ANSWER=n ;;
+		-jobs=*)           JOBS=${1#*=} ;;
+		-color=on|-color=off|-color=auto) COLOR=${1#*=} ;;
+		-h|--help)         CMD=help ;;
+		-V|--version)      CMD=version ;;
+		-*)                setup_colors; die "Opção desconhecida: $1 (veja: slackdep help)" ;;
+		*)
+			if [ -z "$CMD" ]; then
+				CMD=$1
+			else
+				ARGS+=("$1")
+			fi
+		;;
+	esac
+	shift
+done
+
+setup_colors
+
+[ -z "$CMD" ] && usage
+
+case "$CMD" in
+	help|version|update|trees|search|info|deps|rdeps|install|reinstall|\
+	upgrade|upgrade-all|check-updates|remove|orphans|download|mark|clean-cache) ;;
+	*) die "Comando desconhecido: $CMD (veja: slackdep help)" ;;
+esac
+
+system_setup
+
+#========================================================================
+# PROGRAMA PRINCIPAL
+#
+case "$CMD" in
+	help)          full_usage ;;
+	version)       echo "slackdep $VERSION" ;;
+	trees)         cmd_trees ;;
+	update)        cmd_update "${ARGS[@]}" ;;
+	search)        need_args 1; cmd_search "${ARGS[@]}" ;;
+	info)          need_args 1; cmd_info "${ARGS[@]}" ;;
+	deps)          need_args 1; cmd_deps "${ARGS[@]}" ;;
+	rdeps)         need_args 1; cmd_rdeps "${ARGS[@]}" ;;
+	install|reinstall|upgrade)
+	               need_args 1; cmd_install "${ARGS[@]}" ;;
+	upgrade-all)   cmd_upgrade_all ;;
+	check-updates) cmd_check_updates ;;
+	remove)        need_args 1; cmd_remove "${ARGS[@]}" ;;
+	orphans)       cmd_orphans ;;
+	download)      need_args 1; cmd_download "${ARGS[@]}" ;;
+	mark)          need_args 2; cmd_mark "${ARGS[@]}" ;;
+	clean-cache)   cmd_clean_cache ;;
+esac
+
+cleanup "${EXIT_CODE:-0}"

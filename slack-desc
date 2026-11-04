@@ -1,0 +1,19 @@
+# HOW TO EDIT THIS FILE:
+# The "handy ruler" below makes it easier to edit a package description.
+# Line up the first '|' above the ':' following the base package name, and
+# the '|' on the right side marks the last column you can put a character in.
+# You must make exactly 11 lines for the formatting to be correct.  It's also
+# customary to leave one space after the ':' except on otherwise blank lines.
+
+        |-----handy-ruler------------------------------------------------------|
+slackdep: slackdep (gerenciador de dependências para SlackBuilds)
+slackdep:
+slackdep: Lê as árvores do SlackBuilds.org (Ponce/-current e oficial 15.0),
+slackdep: resolve o REQUIRES dos .info, compila na ordem certa, instala e
+slackdep: remove pacotes, acompanhando o que entrou como dependência.
+slackdep: Convive com o slackpkg/slackpkg+: dependências disponíveis em
+slackdep: repositórios binários são instaladas pelo slackpkg.
+slackdep:
+slackdep:
+slackdep:
+slackdep:
