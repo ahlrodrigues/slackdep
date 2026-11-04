@@ -11,9 +11,9 @@ slackdep:
 slackdep: Lê as árvores do SlackBuilds.org (Ponce/-current e oficial 15.0),
 slackdep: resolve o REQUIRES dos .info, compila na ordem certa, instala e
 slackdep: remove pacotes, acompanhando o que entrou como dependência.
-slackdep: Convive com o slackpkg/slackpkg+: dependências disponíveis em
-slackdep: repositórios binários são instaladas pelo slackpkg.
-slackdep:
+slackdep: Integra-se ao slackpkg por plugin: "slackpkg install pacote"
+slackdep: passa a atender também SlackBuilds, e dependências disponíveis
+slackdep: em repositórios binários são instaladas pelo próprio slackpkg.
 slackdep:
 slackdep:
 slackdep:

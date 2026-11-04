@@ -26,6 +26,8 @@ mkdir -p "$TMP" "$PKG" "$OUTPUT"
 install -Dm755 "$CWD/slackdep"          "$PKG/usr/sbin/slackdep"
 install -Dm644 "$CWD/core-functions.sh" "$PKG/usr/libexec/slackdep/core-functions.sh"
 install -Dm644 "$CWD/index.awk"         "$PKG/usr/libexec/slackdep/index.awk"
+# Plugin do slackpkg: precisa ser executável para o slackpkg carregar
+install -Dm755 "$CWD/00slackdep.sh"     "$PKG/usr/libexec/slackpkg/functions.d/00slackdep.sh"
 install -Dm644 "$CWD/slackdep.conf"     "$PKG/etc/slackdep/slackdep.conf.new"
 install -Dm644 "$CWD/aliases"           "$PKG/etc/slackdep/aliases.new"
 mkdir -p "$PKG/var/lib/slackdep" "$PKG/var/cache/slackdep"

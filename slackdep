@@ -14,11 +14,13 @@
 # (at your option) any later version.
 #
 
-VERSION=0.1.0
+VERSION=0.2.0
 PATH=/bin:/usr/bin:/sbin:/usr/sbin
 export LC_COLLATE=C
 
-CONF=${CONF:-/etc/slackdep}
+# Diretório de configuração alternativo: SLACKDEP_CONF (não CONF, que o
+# slackpkg também usa)
+CONF=${SLACKDEP_CONF:-/etc/slackdep}
 SELF=$(readlink -f "$0")
 SELFDIR=${SELF%/*}
 
@@ -73,7 +75,8 @@ setup_colors
 
 case "$CMD" in
 	help|version|update|trees|search|info|deps|rdeps|install|reinstall|\
-	upgrade|upgrade-all|check-updates|remove|orphans|download|mark|clean-cache) ;;
+	upgrade|upgrade-all|check-updates|remove|orphans|download|mark|clean-cache|\
+	_route) ;;
 	*) die "Comando desconhecido: $CMD (veja: slackdep help)" ;;
 esac
 
@@ -100,6 +103,7 @@ case "$CMD" in
 	download)      need_args 1; cmd_download "${ARGS[@]}" ;;
 	mark)          need_args 2; cmd_mark "${ARGS[@]}" ;;
 	clean-cache)   cmd_clean_cache ;;
+	_route)        need_args 1; cmd_route "${ARGS[@]}" ;;
 esac
 
 cleanup "${EXIT_CODE:-0}"

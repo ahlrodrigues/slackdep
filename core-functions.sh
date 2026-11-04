@@ -201,14 +201,18 @@ choose_tree() {
 	mapfile -t trees < <(tree_names)
 	[ ${#trees[@]} -gt 0 ] || die "Nenhuma árvore definida em SBOREPO ($CONFFILE)."
 
+	# Sugestão: -current se o sistema for -current, senão a versão estável
+	if grep -q '+' /etc/slackware-version 2>/dev/null && [ -n "${SBOREPO[current]}" ]; then
+		def=current
+	else
+		def=$(sed -n 's/^Slackware \([0-9.]*\).*/\1/p' /etc/slackware-version 2>/dev/null)
+		[ -n "${SBOREPO[$def]}" ] || def=${trees[0]}
+	fi
+
+	# auto: a árvore sugerida, sem perguntar (usado em consultas pelo slackpkg)
+	[ "$TREE" = auto ] && TREE=$def
+
 	if [ -z "$TREE" ] || [ "$TREE" = ask ]; then
-		# Sugestão: -current se o sistema for -current, senão a versão estável
-		if grep -q '+' /etc/slackware-version 2>/dev/null && [ -n "${SBOREPO[current]}" ]; then
-			def=current
-		else
-			def=$(sed -n 's/^Slackware \([0-9.]*\).*/\1/p' /etc/slackware-version 2>/dev/null)
-			[ -n "${SBOREPO[$def]}" ] || def=${trees[0]}
-		fi
 		if [ ${#trees[@]} -eq 1 ]; then
 			TREE=${trees[0]}
 		elif [ "$BATCH" = on ] || ! [ -t 0 ]; then
@@ -279,7 +283,14 @@ build_index() {
 
 load_index() {
 	local n v b l r d m d6 m6 s
-	[ -r "$INDEX" ] || die "A árvore '$TREE' ainda não foi baixada. Rode: slackdep -tree=$TREE update"
+	if [ ! -r "$INDEX" ]; then
+		# Consulta vinda do plugin do slackpkg: só avisa, sem erro
+		if [ -n "$SLACKDEP_NESTED" ] && [[ $CMD =~ ^(search|info|check-updates|upgrade-all)$ ]]; then
+			echo "slackdep: a árvore '$TREE' do SBo ainda não foi baixada (slackdep -tree=$TREE update)."
+			cleanup 0
+		fi
+		die "A árvore '$TREE' ainda não foi baixada. Rode: slackdep -tree=$TREE update"
+	fi
 	while IFS=$'\037' read -r n v b l r d m d6 m6 s; do
 		I_VER[$n]=$v;  I_BLD[$n]=$b;   I_LOC[$n]=$l;  I_REQ[$n]=$r
 		I_DL[$n]=$d;   I_MD5[$n]=$m;   I_DL64[$n]=$d6; I_MD564[$n]=$m6
@@ -703,7 +714,8 @@ execute_plan() {
 	if [ ${#bins[@]} -gt 0 ]; then
 		info "Instalando binários via slackpkg: ${bins[*]}"
 		# "nome," = nome exato no slackpkg+ (sem pegar nome-qualquer-coisa)
-		slackpkg -batch=on -default_answer=y install "${bins[@]/%/,}"
+		# SLACKDEP_NESTED impede o plugin de rotear de novo para o slackdep
+		SLACKDEP_NESTED=1 slackpkg -batch=on -default_answer=y install "${bins[@]/%/,}"
 		load_installed
 		for n in "${bins[@]}"; do
 			[ -n "${INST[$n]}" ] || die "O slackpkg não instalou '$n'. Nada foi compilado."
@@ -754,6 +766,15 @@ cmd_update() {
 	local t list=()
 	if [ "$1" = all ]; then
 		mapfile -t list < <(tree_names)
+	elif [ "$1" = downloaded ]; then
+		# Só as árvores já baixadas (usado pelo "slackpkg update")
+		for t in $(tree_names); do
+			[ -d "$WORKDIR/trees/$t/.git" ] && list+=("$t")
+		done
+		if [ ${#list[@]} -eq 0 ]; then
+			echo "Nenhuma árvore do SBo baixada ainda. Para baixar: slackdep update"
+			return
+		fi
 	else
 		[ -n "$1" ] && TREE=$1
 		choose_tree
@@ -1164,4 +1185,82 @@ cmd_clean_cache() {
 	rm -rf "$CACHEDIR/sources" "$BUILDROOT"
 	[ -d "$OUTPUT" ] && find "$OUTPUT" -maxdepth 1 -name '*.t?z' -delete
 	info "Cache limpo."
+}
+
+#========================================================================
+# 7. INTEGRAÇÃO COM O SLACKPKG (usado pelo plugin 00slackdep.sh)
+#========================================================================
+
+# Pacote instalado que veio do SBo (tag _SBo ou registrado pelo slackdep)?
+is_sbo_installed() {
+	[ -n "${INST[$1]}" ] || return 1
+	[ -n "${REG_REASON[$1]}" ] && return 0
+	pkg_split "${INST[$1]}"
+	[ "$P_TAG" = _SBo ]
+}
+
+# slackdep _route COMANDO argumento...
+#
+# Decide, argumento a argumento, quem atende cada item de um comando do
+# slackpkg. Imprime uma linha por argumento:
+#   sbo ÁRVORE NOME   -> atendido pelo slackdep (ÁRVORE "-" = a configurada)
+#   pkg ARGUMENTO     -> deixado para o slackpkg/slackpkg+
+#
+# Regras:
+#   arvore:nome / sbo:nome     sempre SBo (mesma ideia do repo:pacote do slackpkg+)
+#   install, download, info    nome exato que não existe em repositório binário
+#                              mas existe em alguma árvore do SBo baixada
+#   upgrade, reinstall, remove nome exato de pacote instalado vindo do SBo
+#   qualquer outro caso        slackpkg (padrões, repositórios, file:, dir:...)
+cmd_route() {
+	local rcmd=$1 a n t f nm
+	shift
+	local -A sboname
+	for f in "$WORKDIR"/index/*; do
+		case "$f" in *.rev|*.tmp) continue ;; esac
+		[ -f "$f" ] || continue
+		while IFS=$'\037' read -r nm _; do
+			sboname[$nm]=1
+		done < "$f"
+	done
+	load_installed
+	USE_BINARY=on load_binaries
+	load_registry
+
+	for a in "$@"; do
+		if [[ $a == *:* ]]; then
+			t=${a%%:*}
+			n=${a#*:}
+			n=${n//,/}
+			if [ "$t" = sbo ]; then
+				echo "sbo - $n"
+				continue
+			elif [ -n "${SBOREPO[$t]}" ]; then
+				echo "sbo $t $n"
+				continue
+			fi
+			echo "pkg $a"
+			continue
+		fi
+		n=${a//,/}
+		case "$rcmd" in
+			install|download|info)
+				if [ -z "${BIN[$n]}" ] && [ -n "${sboname[$n]}" ]; then
+					echo "sbo - $n"
+					continue
+				fi
+				if [ "$rcmd" = download ] && is_sbo_installed "$n" && [ -n "${sboname[$n]}" ]; then
+					echo "sbo - $n"
+					continue
+				fi
+			;;
+			upgrade|reinstall|remove)
+				if is_sbo_installed "$n"; then
+					echo "sbo - $n"
+					continue
+				fi
+			;;
+		esac
+		echo "pkg $a"
+	done
 }

@@ -8,8 +8,14 @@ Ele lê as árvores do [SlackBuilds.org](https://slackbuilds.org), resolve o
 remove. Também registra o que entrou só como dependência, para poder limpar
 órfãos depois.
 
+Funciona **pelos próprios comandos do slackpkg**, como o slackpkg+ faz com
+repositórios de terceiros:
+
 ```
-# slackdep -tree=current install qgis
+# slackpkg install qgis
+
+slackdep: SlackBuilds do SBo: qgis
+
 Plano (árvore current):
   [compilar  ] cmake-opt-3.31.12  (dependência)
   [compilar  ] proj-9.9.0  (dependência)
@@ -35,11 +41,80 @@ com o slackpkg/slackpkg+: lê a mesma `pkglist` e, quando uma dependência exist
 pronta em algum repositório configurado (oficial, alienbob, um diretório local),
 instala o binário pelo `slackpkg` em vez de compilar.
 
-> **Por que não é um plugin do slackpkg+?** O `slackpkg` valida o comando
-> (`Unknown option`) antes de carregar `functions.d/`. Por isso um plugin não
-> consegue criar comandos novos como `deps` ou `orphans`; o slackpkg+ só
-> reaproveita os existentes. O `slackdep` é um programa à parte que segue as
-> mesmas convenções.
+O projeto tem duas partes:
+
+- **plugin do slackpkg** (`/usr/libexec/slackpkg/functions.d/00slackdep.sh`):
+  faz `slackpkg install/remove/upgrade/search/...` atenderem também o SBo;
+- **comando `slackdep`**: faz o trabalho de fato e oferece o que o slackpkg
+  não tem (`deps`, `rdeps`, `orphans`, `trees`, `mark`). O slackpkg valida o
+  comando antes de carregar os plugins, então nenhum plugin consegue criar
+  comandos novos; o slackpkg+ tem a mesma limitação.
+
+---
+
+## Uso pelo slackpkg
+
+Com o pacote instalado, os comandos de sempre passam a enxergar o SBo:
+
+| Comando | Com o slackdep |
+|---|---|
+| `slackpkg install qgis` | compila qgis e todas as dependências, na ordem |
+| `slackpkg install current:qgis` | força a árvore `current` (como o `repo:pacote` do slackpkg+) |
+| `slackpkg install 15.0:qgis` | força a árvore `15.0` |
+| `slackpkg install sbo:rclone` | força o SBo mesmo havendo binário em algum repositório |
+| `slackpkg reinstall rclone` | recompila um pacote do SBo |
+| `slackpkg upgrade rclone` | atualiza um pacote do SBo |
+| `slackpkg upgrade-all` | binários primeiro, depois os SlackBuilds desatualizados |
+| `slackpkg remove qgis` | avisa dependentes e oferece remover órfãos |
+| `slackpkg search rclone` | resultados do slackpkg + seção "SlackBuilds encontrados" |
+| `slackpkg info termcolor` | para pacote só do SBo: `.info`, dependências e README |
+| `slackpkg download qgis` | prepara SlackBuild + fontes em `/tmp/slackdep/qgis` |
+| `slackpkg update` | atualiza também as árvores do SBo já baixadas |
+| `slackpkg check-updates` | inclui os SlackBuilds desatualizados (sai com 100) |
+
+### Quem atende cada argumento
+
+O plugin decide argumento a argumento. Numa mesma linha pode haver os dois
+tipos (`slackpkg install qgis alsa`): o slackdep atende a parte do SBo e o
+slackpkg continua com o resto.
+
+| Comando | Vai para o slackdep quando... |
+|---|---|
+| `install`, `download`, `info` | é o **nome exato** de um SlackBuild e **não** existe em nenhum repositório binário |
+| `upgrade`, `reinstall`, `remove` | é o nome exato de um pacote instalado vindo do SBo (tag `_SBo` ou registrado) |
+| qualquer comando | tem prefixo `árvore:` ou `sbo:` |
+
+Todo o resto fica com o slackpkg/slackpkg+ exatamente como antes: padrões
+(`slackpkg install alsa`), nomes de repositório, `file:`, `dir:`, URLs.
+Quando um nome existe tanto num repositório binário quanto no SBo, vale o
+binário, que é a prioridade normal do slackpkg; use `sbo:nome` para inverter.
+
+### Como o plugin se encaixa
+
+- Carrega **antes** do `slackpkgplus.sh` (daí o `00`), para separar os
+  SlackBuilds dos argumentos antes que o slackpkg+ os processe.
+- O trabalho roda no `/usr/sbin/slackdep`, em **processo separado**: slackpkg
+  e slackdep têm funções e variáveis com o mesmo nome (`cleanup`, `WORKDIR`,
+  `CONF`) e não podem dividir o mesmo shell. O plugin ainda remove essas
+  variáveis do ambiente antes de chamar o slackdep.
+- `search`, `update`, `check-updates` e `upgrade-all` são encerrados pelo
+  próprio slackpkg/slackpkg+. A parte do SBo entra no final, por `trap EXIT`.
+  O Ctrl+C não dispara essa parte, e recusar a lista de binários no
+  `upgrade-all` cancela também a parte do SBo.
+- Quando o slackdep instala dependências binárias, ele chama o slackpkg com
+  `SLACKDEP_NESTED=1`, e o plugin não interfere nessa chamada.
+- `-batch=on` e `-default_answer` do slackpkg são repassados ao slackdep.
+
+Para desativar sem desinstalar, use a convenção do slackpkg para
+`functions.d`:
+
+```bash
+chmod -x /usr/libexec/slackpkg/functions.d/00slackdep.sh
+```
+
+> **clean-system:** pacotes `_SBo` não existem em nenhum repositório binário,
+> então o `slackpkg clean-system` os oferece para remoção, como sempre fez.
+> Para protegê-los, descomente `[0-9]+_SBo` em `/etc/slackpkg/blacklist`.
 
 ---
 
@@ -64,6 +139,14 @@ e a configuração locais:
 
 ```bash
 sudo ./slackdep update
+```
+
+Para testar o plugin sem gerar o pacote, instale só ele e aponte para o
+script do projeto:
+
+```bash
+sudo install -m755 00slackdep.sh /usr/libexec/slackpkg/functions.d/
+sudo env SLACKDEP_BIN=$PWD/slackdep slackpkg install qgis
 ```
 
 ---
@@ -95,9 +178,13 @@ Duas árvores vêm configuradas em `/etc/slackdep/slackdep.conf`:
 
 A escolha é feita **no momento do uso**:
 
-- `TREE=ask` (padrão): pergunta a cada execução e sugere a árvore que combina
-  com `/etc/slackware-version`.
-- `-tree=current` ou `-tree=15.0`: escolhe direto, sem perguntar.
+- `TREE=ask` (padrão): pergunta a cada ação (instalar, atualizar, remover) e
+  sugere a árvore que combina com `/etc/slackware-version`.
+- `TREE=auto`: usa a sugestão sem perguntar. As consultas feitas pelo
+  slackpkg (`search`, `info`, `check-updates`) sempre usam `auto`.
+- Pelo slackpkg, `current:pacote` ou `15.0:pacote`; no `slackdep`,
+  `-tree=current` ou `-tree=15.0`.
+- Variável de ambiente, nos dois casos: `TREE=15.0 slackpkg install pacote`.
 - `TREE=current` no `.conf`: fixa uma padrão.
 
 No modo `-batch=on` ou sem terminal, usa a sugestão automática e avisa.
@@ -111,7 +198,10 @@ SBOBRANCH['meu']=main
 
 ---
 
-## Comandos
+## Comando slackdep
+
+Tudo o que o plugin faz também está disponível direto, além dos comandos que
+o slackpkg não tem:
 
 | Comando | O que faz |
 |---|---|
@@ -236,8 +326,10 @@ pelo slackdep, se ele foi pedido (`explicit`) ou entrou como dependência
 | `/var/cache/slackdep/packages/` | pacotes gerados (`OUTPUT`) |
 | `/tmp/slackdep/` | diretórios de compilação |
 
-Toda variável do `.conf` pode ser sobrescrita pelo ambiente. Exemplo de teste
-sem tocar no sistema, como usuário comum:
+Toda variável do `.conf` pode ser sobrescrita pelo ambiente, e
+`SLACKDEP_CONF` aponta para outro diretório de configuração. O nome não é
+`CONF` porque o slackpkg usa essa variável. Exemplo de teste sem tocar no
+sistema, como usuário comum:
 
 ```bash
 WORKDIR=~/.cache/slackdep CACHEDIR=~/.cache/slackdep/cache ./slackdep update
@@ -250,6 +342,7 @@ WORKDIR=~/.cache/slackdep CACHEDIR=~/.cache/slackdep/cache ./slackdep update
 | Arquivo | Papel |
 |---|---|
 | `slackdep` | linha de comando e despacho (`/usr/sbin`) |
+| `00slackdep.sh` | plugin do slackpkg (`/usr/libexec/slackpkg/functions.d`) |
 | `core-functions.sh` | toda a lógica (`/usr/libexec/slackdep`) |
 | `index.awk` | gera o índice a partir dos `.info`, `slack-desc` e `BUILD=` |
 | `slackdep.conf`, `aliases` | configuração padrão |
