@@ -9,7 +9,10 @@ remove. Também registra o que entrou só como dependência, para poder limpar
 órfãos depois.
 
 Funciona **pelos próprios comandos do slackpkg**, como o slackpkg+ faz com
-repositórios de terceiros:
+repositórios de terceiros. No exemplo abaixo, o pacote é o
+[QGIS](https://qgis.org), um programa livre de geoprocessamento (mapas e dados
+geográficos). Ele foi escolhido por ter uma das maiores cadeias de
+dependências do SBo: 28 pacotes antes dele, entre compilações e binários.
 
 ```
 # slackpkg install qgis
@@ -58,24 +61,24 @@ Com o pacote instalado, os comandos de sempre passam a enxergar o SBo:
 
 | Comando | Com o slackdep |
 |---|---|
-| `slackpkg install qgis` | compila qgis e todas as dependências, na ordem |
-| `slackpkg install current:qgis` | força a árvore `current` (como o `repo:pacote` do slackpkg+) |
-| `slackpkg install 15.0:qgis` | força a árvore `15.0` |
+| `slackpkg install termcolor` | compila o pacote e todas as dependências, na ordem |
+| `slackpkg install current:termcolor` | força a árvore `current` (como o `repo:pacote` do slackpkg+) |
+| `slackpkg install 15.0:termcolor` | força a árvore `15.0` |
 | `slackpkg install sbo:rclone` | força o SBo mesmo havendo binário em algum repositório |
 | `slackpkg reinstall rclone` | recompila um pacote do SBo |
 | `slackpkg upgrade rclone` | atualiza um pacote do SBo |
 | `slackpkg upgrade-all` | binários primeiro, depois os SlackBuilds desatualizados |
-| `slackpkg remove qgis` | avisa dependentes e oferece remover órfãos |
+| `slackpkg remove termcolor` | avisa dependentes e oferece remover órfãos |
 | `slackpkg search rclone` | resultados do slackpkg + seção "SlackBuilds encontrados" |
 | `slackpkg info termcolor` | para pacote só do SBo: `.info`, dependências e README |
-| `slackpkg download qgis` | prepara SlackBuild + fontes em `/tmp/slackdep/qgis` |
+| `slackpkg download termcolor` | prepara SlackBuild + fontes em `/tmp/slackdep/termcolor` |
 | `slackpkg update` | atualiza também as árvores do SBo já baixadas |
 | `slackpkg check-updates` | inclui os SlackBuilds desatualizados (sai com 100) |
 
 ### Quem atende cada argumento
 
 O plugin decide argumento a argumento. Numa mesma linha pode haver os dois
-tipos (`slackpkg install qgis alsa`): o slackdep atende a parte do SBo e o
+tipos (`slackpkg install termcolor alsa`): o slackdep atende a parte do SBo e o
 slackpkg continua com o resto.
 
 | Comando | Vai para o slackdep quando... |
@@ -129,8 +132,18 @@ sudo sh slackdep.SlackBuild             # gera /tmp/slackdep-<versão>-noarch-1_
 sudo installpkg /tmp/slackdep-*-noarch-1_ahlr.txz
 ```
 
+Para atualizar uma versão já instalada:
+
+```bash
+git pull
+sudo sh slackdep.SlackBuild
+sudo upgradepkg /tmp/slackdep-*-noarch-1_ahlr.txz
+```
+
 Os arquivos de configuração entram como `.new` e são tratados pelo `doinst.sh`
-(o mesmo esquema de `slackpkg new-config`).
+(o mesmo esquema de `slackpkg new-config`). Se você alterou o seu
+`/etc/slackdep/slackdep.conf` ou o `aliases`, a versão nova fica ao lado como
+`.new`, para você comparar.
 
 ### Direto do repositório (desenvolvimento)
 
@@ -146,7 +159,7 @@ script do projeto:
 
 ```bash
 sudo install -m755 00slackdep.sh /usr/libexec/slackpkg/functions.d/
-sudo env SLACKDEP_BIN=$PWD/slackdep slackpkg install qgis
+sudo env SLACKDEP_BIN=$PWD/slackdep slackpkg install termcolor
 ```
 
 ---
@@ -157,13 +170,29 @@ sudo env SLACKDEP_BIN=$PWD/slackdep slackpkg install qgis
 slackdep trees                     # árvores configuradas e situação
 sudo slackdep update               # pergunta qual árvore e baixa
 sudo slackdep update all           # baixa/atualiza todas
-slackdep search rclone
-slackdep deps qgis                 # árvore de dependências + ordem
-sudo slackdep install qgis
+slackpkg search rclone             # resultados do slackpkg + do SBo
+slackpkg info termcolor            # .info, dependências e README
+slackdep deps qgis                 # árvore de dependências + ordem (só consulta)
+slackpkg check-updates             # inclui SlackBuilds desatualizados
 ```
 
 A primeira atualização faz um clone raso (`--depth 1`) da árvore, com cerca de
 300 MB em disco. Atualizações seguintes baixam só a diferença.
+
+### Teste rápido
+
+Para conferir o ciclo completo (compilar, instalar, registrar e remover) com
+algo pequeno, use o `termcolor`, um módulo Python de poucos KB. A única
+dependência dele (`python-hatch-vcs`) já vem no Slackware -current:
+
+```bash
+slackdep deps termcolor            # deve mostrar a dependência como [instalado]
+sudo slackpkg install termcolor    # compila e instala
+slackpkg info termcolor            # Situação: [instalado] (slackdep: explicit)
+sudo slackpkg remove termcolor     # remove e limpa o registro
+```
+
+O log da compilação fica em `/var/lib/slackdep/logs/termcolor.log`.
 
 ---
 
