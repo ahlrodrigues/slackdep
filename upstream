@@ -1,0 +1,22 @@
+# /etc/slackdep/upstream
+#
+# Onde o "slackdep check-upstream" descobre a versão mais nova publicada
+# pelo autor de cada programa. Uma linha por pacote:
+#
+#   pacote  github  DONO/REPOSITÓRIO
+#       release mais recente no GitHub (ou a maior tag, se não houver release)
+#   pacote  git     URL
+#       maior tag vX.Y.Z de qualquer repositório git
+#   pacote  apt     URL_DO_ARQUIVO_Packages  NOME_DO_PACOTE_DEB
+#       maior versão do pacote em um repositório apt
+#   pacote  url     URL  'EXPRESSÃO_REGULAR'
+#       baixa a página e pega a maior versão capturada pelo primeiro grupo
+#       (...) da expressão regular estendida
+#   pacote  none
+#       não consultar
+#
+# Pacotes sem linha aqui são detectados sozinhos quando o DOWNLOAD do .info
+# aponta para o GitHub (github.com/DONO/REPO/releases|archive).
+
+google-chrome   apt  https://dl.google.com/linux/chrome/deb/dists/stable/main/binary-amd64/Packages  google-chrome-stable
+claude-desktop  apt  https://downloads.claude.ai/claude-desktop/apt/stable/dists/stable/main/binary-amd64/Packages  claude-desktop

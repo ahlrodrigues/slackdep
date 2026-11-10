@@ -79,7 +79,7 @@ setup_colors
 case "$CMD" in
 	help|version|update|trees|search|info|deps|rdeps|install|reinstall|\
 	upgrade|upgrade-all|check-updates|remove|orphans|download|mark|clean-cache|\
-	check-libs|depcheck|depfix|config|_route) ;;
+	check-libs|depcheck|depfix|config|check-upstream|bump|_route) ;;
 	*) die "Comando desconhecido: $CMD (veja: slackdep help)" ;;
 esac
 
@@ -92,6 +92,8 @@ case "$CMD" in
 	help)          full_usage ;;
 	version)       cmd_version ;;
 	config)        cmd_config ;;
+	check-upstream) cmd_check_upstream "${ARGS[@]}" ;;
+	bump)          need_args 1; cmd_bump "${ARGS[@]}" ;;
 	check-libs)    cmd_check_libs "${ARGS[@]}" ;;
 	depcheck)      cmd_depcheck "${ARGS[@]}" ;;
 	depfix)        cmd_depfix "${ARGS[@]}" ;;

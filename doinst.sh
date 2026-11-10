@@ -13,3 +13,4 @@ config() {
 
 config etc/slackdep/slackdep.conf.new
 config etc/slackdep/aliases.new
+config etc/slackdep/upstream.new

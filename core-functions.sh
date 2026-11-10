@@ -235,6 +235,9 @@ Comandos:
   check-libs [p...|all]  procura bibliotecas ausentes (ldd) nos pacotes _SBo
   depcheck [pacote...]   confere as dependências dos pacotes com arquivo .dep
   depfix [pacote...]     instala as dependências ausentes apontadas pelos .dep
+  check-upstream [p...|all]
+                         versão publicada pelo autor x SlackBuild x instalada
+  bump pacote [versão]   leva um SlackBuild local para a versão nova
   remove pacote...       remove, avisa dependentes e oferece remover órfãos
   orphans                lista dependências que ninguém mais usa
   download pacote...     prepara SlackBuild + fontes sem compilar
@@ -1860,6 +1863,274 @@ cmd_check_libs() {
 	echo "${#broken[@]} pacote(s) com bibliotecas ausentes. Para recompilar os que vêm do SBo:"
 	echo "  slackdep reinstall ${broken[*]}"
 	EXIT_CODE=100
+}
+
+#------------------------------------------------------------------------
+# check-upstream / bump — versão publicada pelo autor do programa
+#
+# A árvore do SBo e, principalmente, os SlackBuilds do repositório local
+# podem estar atrás do que o autor já publicou. "check-upstream" consulta
+# a origem de cada pacote (arquivo $CONF/upstream, ou o GitHub detectado
+# pelo DOWNLOAD do .info) e "bump" leva um SlackBuild local para a versão
+# nova: VERSION no SlackBuild, VERSION/DOWNLOAD/MD5SUM no .info e o fonte
+# baixado ao lado do SlackBuild.
+
+declare -A UPSTREAM    # nome -> "tipo argumentos"
+
+load_upstream() {
+	local f n rest
+	UPSTREAM=()
+	for f in "$CONF/upstream" "$SELFDIR/upstream"; do
+		[ -r "$f" ] || continue
+		while read -r n rest; do
+			case "$n" in ''|\#*) continue ;; esac
+			[ -n "$rest" ] && UPSTREAM[$n]=$rest
+		done < "$f"
+		break
+	done
+}
+
+# Busca uma URL e escreve o conteúdo na saída (descompacta .gz)
+up_fetch() {
+	case "$1" in
+		*.gz) wget -q --timeout=15 --tries=2 "${WGET_OPTS[@]}" -O - "$1" 2>/dev/null | zcat 2>/dev/null ;;
+		*)    wget -q --timeout=15 --tries=2 "${WGET_OPTS[@]}" -O - "$1" 2>/dev/null ;;
+	esac
+}
+
+# Maior tag "limpa" (vX.Y.Z, sem rc/beta) de um repositório git
+up_git_tags() {
+	GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND='ssh -o BatchMode=yes -o ConnectTimeout=5' \
+		timeout 20 git ls-remote --tags --refs "$1" 2>/dev/null |
+		sed -n 's#.*refs/tags/[vV]\{0,1\}\([0-9][0-9.]*\)$#\1#p' | sort -V | tail -n1
+}
+
+# upstream_latest nome — resultado em UP_VER (vazio = não foi possível) e
+# UP_SRC (descrição da origem; vazio = pacote sem origem conhecida)
+upstream_latest() {
+	local n=$1 spec=${UPSTREAM[$1]} type a b url re
+	UP_VER="" UP_SRC=""
+	if [ -z "$spec" ]; then
+		for url in ${I_DL64[$n]} ${I_DL[$n]}; do
+			if [[ $url =~ github\.com/([^/]+)/([^/]+)/(releases|archive)/ ]]; then
+				spec="github ${BASH_REMATCH[1]}/${BASH_REMATCH[2]}"
+				break
+			fi
+		done
+	fi
+	[ -n "$spec" ] || return 1
+	read -r type a b <<<"$spec"
+	case "$type" in
+		none)
+			return 1 ;;
+		github)
+			UP_SRC="github $a"
+			UP_VER=$(wget -q --max-redirect=0 -S --timeout=15 --tries=2 "${WGET_OPTS[@]}" -O /dev/null \
+				"https://github.com/$a/releases/latest" 2>&1 |
+				sed -n 's#.*[Ll]ocation:.*/releases/tag/\([^[:space:]]*\).*#\1#p' | head -n1)
+			[ -n "$UP_VER" ] || UP_VER=$(up_git_tags "https://github.com/$a.git") ;;
+		git)
+			UP_SRC="git $a"
+			UP_VER=$(up_git_tags "$a") ;;
+		apt)
+			UP_SRC="apt $b"
+			UP_VER=$(up_fetch "$a" | awk -v p="$b" '
+				$1 == "Package:" { cur = $2 }
+				$1 == "Version:" && cur == p { print $2 }' | sed 's/^[0-9]*://; s/-[0-9a-z.+~]*$//' | sort -V | tail -n1) ;;
+		url)
+			UP_SRC="url $a"
+			re=${spec#*"$a"}
+			re=${re#"${re%%[![:space:]]*}"}
+			re=${re#\'}; re=${re%\'}
+			re=${re#\"}; re=${re%\"}
+			[ -n "$re" ] || return 0
+			UP_VER=$(up_fetch "$a" | grep -oE -- "$re" | sed -E "s~$re~\\1~" | sort -V | tail -n1) ;;
+		*)
+			warn "upstream de '$n': tipo desconhecido '$type'."
+			return 1 ;;
+	esac
+	UP_VER=${UP_VER#[vV]}
+	return 0
+}
+
+cmd_check_upstream() {
+	local n list=() inst sbv st clr newer=() i=0
+	choose_tree
+	load_state
+	load_upstream
+	if [ "$1" = all ]; then
+		for n in $(printf '%s\n' "${!INST[@]}" | sort); do
+			[ -n "${I_VER[$n]}" ] || continue
+			pkg_split "${INST[$n]}"
+			is_managed "$n" && list+=("$n")
+		done
+	elif [ $# -gt 0 ]; then
+		list=("$@")
+	else
+		# Padrão: SlackBuilds locais + o que está no arquivo upstream e instalado
+		for n in $(printf '%s\n' "${!I_SRC[@]}" "${!UPSTREAM[@]}" | sort -u); do
+			[ -n "$n" ] || continue
+			[ -n "${I_SRC[$n]}" ] || [ -n "${INST[$n]}" ] || continue
+			list+=("$n")
+		done
+	fi
+	[ ${#list[@]} -gt 0 ] || { echo "Nenhum pacote a consultar (defina LOCALREPO ou $CONF/upstream)."; return; }
+	printf '%s%-24s %-16s %-16s %-16s %s%s\n' "$c_bld" "PACOTE" "INSTALADO" "SLACKBUILD" "UPSTREAM" "ORIGEM" "$c_off"
+	for n in "${list[@]}"; do
+		if [ -z "${I_VER[$n]}" ]; then
+			warn "'$n' não existe na árvore $TREE nem no repositório local."
+			EXIT_CODE=20
+			continue
+		fi
+		inst="-"
+		[ -n "${INST[$n]}" ] && { pkg_split "${INST[$n]}"; inst=$P_VER; }
+		sbv=${I_VER[$n]}
+		[ -t 2 ] && printf '\r\e[K  consultando %s...' "$n" >&2
+		upstream_latest "$n"
+		[ -t 2 ] && printf '\r\e[K' >&2
+		clr=""
+		if [ -z "$UP_SRC" ]; then
+			UP_VER="-"; UP_SRC="${c_gry}sem origem conhecida${c_off}"
+		elif [ -z "$UP_VER" ]; then
+			UP_VER="?"; UP_SRC+="  ${c_yel}(sem resposta)${c_off}"
+		else
+			# Novo em relação ao que está instalado, ou ao SlackBuild se não instalado
+			st=$sbv
+			[ "$inst" != "-" ] && st=$inst
+			if [ "$st" = "$UNKNOWN_VER" ] || ver_gt "$UP_VER" "$st"; then
+				if [ "$st" != "$UNKNOWN_VER" ]; then
+					clr=$c_red
+					newer+=("$n")
+				fi
+			fi
+		fi
+		printf '%-24s %-16s %-16s %s%-16s%s %s%s\n' "$n" "$inst" "$sbv" "$clr" "$UP_VER" "$c_off" \
+			"${I_SRC[$n]:+(local) }" "$UP_SRC"
+	done
+	[ ${#newer[@]} -gt 0 ] || { echo; echo "Nenhuma versão upstream mais nova que a instalada."; return; }
+	echo
+	echo "Há versão upstream mais nova para: ${newer[*]}"
+	for n in "${newer[@]}"; do
+		if [ -n "${I_SRC[$n]}" ]; then
+			echo "  slackdep bump $n && slackdep upgrade $n"
+		else
+			echo "  $n: aguarde a árvore do SBo ou copie o SlackBuild para o repositório local e use bump"
+		fi
+	done
+	EXIT_CODE=100
+}
+
+# Regrava um arquivo preservando dono e permissões (conteúdo em $2)
+write_keep_owner() {
+	cat "$2" > "$1"
+}
+
+# info_set arquivo CHAVE valor — troca CHAVE="..." (com linhas continuadas)
+info_set() {
+	local f=$1 tmp=$TMPDIR/info.$$
+	K=$2 V=$3 awk '
+		BEGIN { k = ENVIRON["K"]; v = ENVIRON["V"]; gsub(/ /, " \\\n" sprintf("%" length(k) + 2 "s", ""), v) }
+		skip { if ($0 !~ /\\[[:space:]]*$/) skip = 0; next }
+		index($0, k "=") == 1 { print k "=\"" v "\""; if ($0 ~ /\\[[:space:]]*$/) skip = 1; next }
+		{ print }' "$f" > "$tmp" && write_keep_owner "$f" "$tmp"
+	rm -f "$tmp"
+}
+
+# slackdep bump pacote [versão]
+cmd_bump() {
+	local n=$1 new=$2 old dir sb info key url nurl file md urls mds oldurls i changed=0
+	local -a keys=(DOWNLOAD DOWNLOAD_x86_64) mkeys=(MD5SUM MD5SUM_x86_64)
+	local -A newurls newmds
+	choose_tree
+	load_state
+	load_upstream
+	[ -n "${I_SRC[$n]}" ] || die "'$n' não está no repositório local (LOCALREPO). O bump só altera SlackBuilds locais."
+	dir=${I_SRC[$n]}
+	sb=$dir/$n.SlackBuild
+	info=$dir/$n.info
+	old=${I_VER[$n]}
+	[ "$old" != "$UNKNOWN_VER" ] ||
+		die "O SlackBuild de '$n' calcula a versão ao compilar (não há VERSION fixo): basta baixar o fonte novo e reinstalar."
+	if [ -z "$new" ]; then
+		upstream_latest "$n"
+		[ -n "$UP_VER" ] || die "Não consegui descobrir a versão upstream de '$n'. Informe: slackdep bump $n VERSÃO"
+		new=$UP_VER
+		echo "Versão upstream ($UP_SRC): $new"
+	fi
+	new=${new#[vV]}
+	if [ "$new" = "$old" ]; then
+		echo "$n já está na versão $new no SlackBuild local."
+		return
+	fi
+	ver_gt "$new" "$old" || warn "$new é menor que a versão atual do SlackBuild ($old)."
+	[ -w "$sb" ] || [ "$DRY_RUN" = on ] || die "Sem permissão de escrita em $sb"
+
+	echo "${c_bld}$n${c_off}: $old -> $new  ($dir)"
+	# 1) URLs novas: a versão antiga dentro da URL é trocada pela nova
+	if [ -r "$info" ]; then
+		for i in 0 1; do
+			key=${keys[$i]}
+			if [ "$i" = 0 ]; then oldurls=${I_DL[$n]}; else oldurls=${I_DL64[$n]}; fi
+			case "$oldurls" in ''|UNSUPPORTED|UNTESTED) continue ;; esac
+			urls="" mds=""
+			for url in $oldurls; do
+				nurl=${url//"$old"/"$new"}
+				urls+="${urls:+ }$nurl"
+				file=${nurl%%\?*}
+				file=${file##*/}
+				if [ "$DRY_RUN" = on ]; then
+					echo "    baixaria: $nurl"
+					continue
+				fi
+				if [ -e "$dir/$file" ]; then
+					echo "    Fonte já presente: $file"
+				else
+					echo "    Baixando $nurl"
+					if ! wget -q --show-progress --tries=3 --timeout=30 "${WGET_OPTS[@]}" -O "$dir/$file.part" "$nurl"; then
+						rm -f "$dir/$file.part"
+						die "Falha ao baixar $nurl — nada foi alterado."
+					fi
+					mv "$dir/$file.part" "$dir/$file"
+					chown --reference="$dir" "$dir/$file" 2>/dev/null
+				fi
+				read -r md _ < <(md5sum "$dir/$file")
+				mds+="${mds:+ }$md"
+			done
+			newurls[$key]=$urls
+			newmds[${mkeys[$i]}]=$mds
+		done
+	fi
+	if [ "$DRY_RUN" = on ]; then
+		echo "    alteraria: VERSION em ${sb##*/}${info:+ e VERSION/DOWNLOAD/MD5SUM em ${info##*/}}"
+		dry_run_end
+		return
+	fi
+	# 2) SlackBuild: VERSION e BUILD de volta a 1
+	sed -e "s|^VERSION=\${VERSION:-[^}]*}|VERSION=\${VERSION:-$new}|" \
+	    -e "s|^VERSION=\"\{0,1\}${old//./\\.}\"\{0,1\}[[:space:]]*\$|VERSION=$new|" \
+	    -e 's|^BUILD=${BUILD:-[0-9]*}|BUILD=${BUILD:-1}|' "$sb" > "$TMPDIR/sb.new"
+	if cmp -s "$sb" "$TMPDIR/sb.new"; then
+		warn "Não encontrei a linha VERSION= para trocar em ${sb##*/}."
+	else
+		write_keep_owner "$sb" "$TMPDIR/sb.new"
+		echo "    ${sb##*/}: VERSION=$new"
+		changed=1
+	fi
+	# 3) .info
+	if [ -r "$info" ] && [ -w "$info" ]; then
+		info_set "$info" VERSION "$new"
+		for key in "${!newurls[@]}"; do info_set "$info" "$key" "${newurls[$key]}"; done
+		for key in "${!newmds[@]}";  do info_set "$info" "$key" "${newmds[$key]}"; done
+		echo "    ${info##*/}: VERSION, DOWNLOAD e MD5SUM atualizados"
+		changed=1
+	fi
+	[ "$changed" = 1 ] || { EXIT_CODE=1; return; }
+	echo
+	if [ -n "${INST[$n]}" ]; then
+		echo "Pronto. Para compilar e instalar: slackdep upgrade $n"
+	else
+		echo "Pronto. Para compilar e instalar: slackdep install $n"
+	fi
 }
 
 #------------------------------------------------------------------------

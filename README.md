@@ -277,6 +277,8 @@ o slackpkg não tem:
 | `download pacote...` | prepara SlackBuild + fontes sem compilar |
 | `mark dep\|explicit pacote...` | ajusta o motivo registrado de um pacote |
 | `clean-cache` | apaga fontes, pacotes gerados e diretórios de build |
+| `check-upstream [pacote...\|all]` | compara instalado, SlackBuild e a versão publicada pelo autor |
+| `bump pacote [versão]` | leva um SlackBuild local para a versão nova |
 | `version` | versão instalada e se há versão nova publicada |
 | `config` | configurações em uso e o que foi lido do slackpkg |
 
@@ -402,6 +404,44 @@ ignorada em silêncio no `check-updates`.
 
 ---
 
+## Versão upstream e `bump`
+
+`slackdep check-upstream` mostra, lado a lado, a versão instalada, a do
+SlackBuild e a que o autor do programa já publicou:
+
+```
+PACOTE                   INSTALADO        SLACKBUILD       UPSTREAM         ORIGEM
+obsidian                 1.9.14           1.13.7           1.15.0           github obsidianmd/obsidian-releases
+vscodium                 1.143.17232      1.140.06880      1.143.17232      (local) github VSCodium/vscodium
+```
+
+Sem argumentos consulta os SlackBuilds do repositório local e o que estiver
+em `/etc/slackdep/upstream`; aceita nomes de pacotes ou `all` (todos os
+instalados gerenciados). Sai com código 100 se houver versão mais nova que a
+instalada.
+
+A origem de cada pacote vem de `/etc/slackdep/upstream`:
+
+| Tipo | Linha | Como a versão é obtida |
+|---|---|---|
+| `github` | `pacote github DONO/REPO` | release mais recente (ou a maior tag) |
+| `git` | `pacote git URL` | maior tag `vX.Y.Z` |
+| `apt` | `pacote apt URL_Packages nome-deb` | maior versão no repositório apt |
+| `url` | `pacote url URL 'REGEX'` | maior versão capturada pelo 1º grupo da expressão |
+| `none` | `pacote none` | não consulta |
+
+Quem não está no arquivo é detectado sozinho quando o `DOWNLOAD` do `.info`
+aponta para o GitHub.
+
+`slackdep bump pacote [versão]` atualiza um SlackBuild **local**: baixa o
+fonte novo para o lado do SlackBuild (ou aproveita o que já estiver lá),
+troca `VERSION` no SlackBuild (e volta `BUILD` a 1) e ajusta `VERSION`,
+`DOWNLOAD` e `MD5SUM` no `.info`. Sem a versão, usa a upstream. Nada é
+alterado se o download falhar; `--dry-run` mostra o que seria feito. Depois:
+`slackdep upgrade pacote`.
+
+---
+
 ## Configurações do slackpkg
 
 O slackdep lê as configurações do slackpkg (`/etc/slackpkg`) a cada execução
@@ -481,6 +521,7 @@ pelo slackdep, se ele foi pedido (`explicit`) ou entrou como dependência
 |---|---|
 | `/etc/slackdep/slackdep.conf` | configuração |
 | `/etc/slackdep/aliases` | aliases de dependências |
+| `/etc/slackdep/upstream` | origem da versão upstream de cada pacote |
 | `/var/lib/slackdep/trees/<árvore>/` | clone raso da árvore |
 | `/var/lib/slackdep/index/<árvore>` | índice (campos separados por `\037`) |
 | `/var/lib/slackdep/registry` | `nome\|motivo\|árvore\|data` |
