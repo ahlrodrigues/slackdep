@@ -280,7 +280,9 @@ o slackpkg não tem:
 | `orphans` | dependências instaladas pelo slackdep que ninguém mais usa |
 | `download pacote...` | prepara SlackBuild + fontes sem compilar |
 | `mark dep\|explicit pacote...` | ajusta o motivo registrado de um pacote |
-| `clean-cache` | apaga fontes, pacotes gerados e diretórios de build |
+| `clean-cache [old]` | apaga o cache inteiro; com `old`, só o que não serve mais |
+| `history [N\|pacote]` | últimas transações, ou as de um pacote |
+| `undo` | desfaz a última transação |
 | `check-upstream [pacote...\|all]` | compara instalado, SlackBuild e a versão publicada pelo autor |
 | `bump pacote [versão]` | leva um SlackBuild local para a versão nova |
 | `version` | versão instalada e se há versão nova publicada |
@@ -299,6 +301,7 @@ Ficam no formato do slackpkg (`-opção=valor`) e podem vir em qualquer posiçã
 | `-dry_run=on\|off` (ou `--dry-run`) | só mostra o plano; nada é alterado e não precisa de root |
 | `-rebuild_rdeps=ask\|on\|off` | recompilar quem depende do que foi atualizado |
 | `-checkmd5=on\|off` | conferir o MD5 dos fontes |
+| `-checkgpg=on\|off` | exigir assinatura GPG nas árvores marcadas em `SBOGPG` |
 | `-keep_build=on\|off` | manter o diretório de compilação |
 | `-jobs=N` | `MAKEFLAGS=-jN` |
 | `-batch=on\|off` / `-default_answer=s\|n` | modo não interativo |
@@ -457,6 +460,55 @@ de novo. O arquivo some quando o plano termina.
 
 ---
 
+## Histórico e `undo`
+
+Cada execução que altera o sistema é uma transação gravada em
+`/var/lib/slackdep/history`.
+
+```bash
+slackdep history           # últimas 10 transações
+slackdep history 30        # últimas 30
+slackdep history rclone    # só as que envolvem o rclone
+slackdep undo              # desfaz a última
+```
+
+O `undo` remove o que a transação instalou, volta atualizações para o pacote
+anterior e reinstala o que foi removido, usando os pacotes guardados em
+`/var/cache/slackdep/packages`. Onde o pacote anterior não está mais no
+cache, aquele item é mostrado como "impossível" e o resto segue. Repetir o
+`undo` desfaz a transação anterior. A confirmação tem padrão **não**.
+
+## Limpeza do cache
+
+`slackdep clean-cache` apaga tudo (fontes, pacotes gerados, restos de
+compilação). `slackdep clean-cache old` apaga só o que não serve mais:
+
+- pacotes gerados que não correspondem a nada instalado, preservando os que
+  o `undo` da última transação ainda usaria;
+- fontes de pacotes desinstalados e de versões que não são mais as da árvore;
+- diretórios de compilação que sobraram.
+
+A lista é mostrada com os tamanhos antes da confirmação; com `--dry-run`,
+só a lista.
+
+## Assinatura GPG da árvore
+
+Com `CHECKGPG=on` (padrão: o `CHECKGPG` do `slackpkg.conf`), as árvores
+marcadas em `SBOGPG` só são atualizadas se o commit baixado tiver assinatura
+GPG válida, de uma chave presente no chaveiro do root. A conferência é feita
+antes de a árvore local mudar; se falhar, a árvore fica como estava.
+
+```bash
+SBOGPG['15.0']=on      # árvore oficial: commits assinados
+```
+
+A árvore do Ponce (`current`) **não é assinada**, por isso não vem marcada.
+Na primeira vez, importe a chave indicada na mensagem
+(`gpg --recv-keys CHAVE`). Os códigos-fonte continuam conferidos por MD5,
+que é o que o `.info` oferece.
+
+---
+
 ## Versão upstream e `bump`
 
 `slackdep check-upstream` mostra, lado a lado, a versão instalada, a do
@@ -503,7 +555,7 @@ e segue o mesmo ambiente. `slackdep config` mostra o que foi lido.
 | De onde | O que o slackdep usa |
 |---|---|
 | `mirrors` | versão do Slackware do mirror ativo (`slackware64-current`, `slackware64-15.0`...): é a árvore do SBo sugerida em `TREE=ask` e usada em `TREE=auto` |
-| `slackpkg.conf` | `WGETFLAGS` (em todos os downloads), `CHECKMD5`, `BATCH`, `DEFAULT_ANSWER` e `WORKDIR` (lista de pacotes) como padrão, enquanto não definidos no `slackdep.conf` |
+| `slackpkg.conf` | `WGETFLAGS` (em todos os downloads), `CHECKMD5`, `CHECKGPG`, `BATCH`, `DEFAULT_ANSWER` e `WORKDIR` (lista de pacotes) como padrão, enquanto não definidos no `slackdep.conf` |
 | `blacklist` | pacote cujo **nome** casa com uma entrada não é instalado, atualizado nem recompilado; aparece em `check-updates` como "retido" |
 | `slackpkgplus.conf` | repositórios (`MIRRORPLUS`) para os binários e para os arquivos `.dep` |
 | lista de pacotes (`pkglist`) | binários disponíveis e a **versão do próprio slackdep**, se ele estiver publicado em algum repositório |
@@ -577,6 +629,7 @@ pelo slackdep, se ele foi pedido (`explicit`) ou entrou como dependência
 | `/etc/slackdep/upstream` | origem da versão upstream de cada pacote |
 | `/etc/slackdep/buildopts` | opções de compilação por pacote |
 | `/var/lib/slackdep/resume` | plano pendente após uma falha |
+| `/var/lib/slackdep/history` | histórico de transações |
 | `/var/lib/slackdep/trees/<árvore>/` | clone raso da árvore |
 | `/var/lib/slackdep/index/<árvore>` | índice (campos separados por `\037`) |
 | `/var/lib/slackdep/registry` | `nome\|motivo\|árvore\|data` |

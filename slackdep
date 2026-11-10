@@ -52,6 +52,7 @@ while [ $# -gt 0 ]; do
 		--dry-run|-dry-run)           DRY_RUN=on ;;
 		-rebuild_rdeps=ask|-rebuild_rdeps=on|-rebuild_rdeps=off) REBUILD_RDEPS=${1#*=} ;;
 		-checkmd5=on|-checkmd5=off)   CHECKMD5=${1#*=} ;;
+		-checkgpg=on|-checkgpg=off)   CHECKGPG=${1#*=} ;;
 		-keep_build=on|-keep_build=off) KEEP_BUILD=${1#*=} ;;
 		-batch=on|-batch=off)         BATCH=${1#*=} ;;
 		-default_answer=y|-default_answer=yes|-default_answer=s|-default_answer=sim) DEFAULT_ANSWER=y ;;
@@ -79,7 +80,7 @@ setup_colors
 case "$CMD" in
 	help|version|update|trees|search|info|deps|rdeps|install|reinstall|\
 	upgrade|upgrade-all|check-updates|remove|orphans|download|mark|clean-cache|\
-	check-libs|depcheck|depfix|config|check-upstream|bump|resume|\
+	check-libs|depcheck|depfix|config|check-upstream|bump|resume|history|undo|\
 	generate-template|install-template|remove-template|_route) ;;
 	*) die "Comando desconhecido: $CMD (veja: slackdep help)" ;;
 esac
@@ -94,6 +95,8 @@ case "$CMD" in
 	version)       cmd_version ;;
 	config)        cmd_config ;;
 	resume)        cmd_resume ;;
+	history)       cmd_history "${ARGS[@]}" ;;
+	undo)          cmd_undo ;;
 	generate-template) need_args 1; cmd_generate_template "${ARGS[@]}" ;;
 	install-template)  need_args 1; cmd_install_template "${ARGS[@]}" ;;
 	remove-template)   need_args 1; cmd_remove_template "${ARGS[@]}" ;;
@@ -116,7 +119,7 @@ case "$CMD" in
 	orphans)       cmd_orphans ;;
 	download)      need_args 1; cmd_download "${ARGS[@]}" ;;
 	mark)          need_args 2; cmd_mark "${ARGS[@]}" ;;
-	clean-cache)   cmd_clean_cache ;;
+	clean-cache)   cmd_clean_cache "${ARGS[@]}" ;;
 	_route)        need_args 1; cmd_route "${ARGS[@]}" ;;
 esac
 

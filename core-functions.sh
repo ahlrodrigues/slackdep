@@ -9,7 +9,7 @@
 #   6. Comandos
 
 # Árvores (preenchidas pelo slackdep.conf)
-declare -A SBOREPO SBOBRANCH
+declare -A SBOREPO SBOBRANCH SBOGPG
 
 # Índice da árvore escolhida
 declare -A I_VER I_BLD I_LOC I_REQ I_DL I_MD5 I_DL64 I_MD564 I_DESC
@@ -87,7 +87,7 @@ need_args() {
 need_root() {
 	[ "$(id -u)" = 0 ] && return 0
 	case "$CMD" in
-		install|reinstall|upgrade|upgrade-all|remove|depfix|resume|install-template|remove-template)
+		install|reinstall|upgrade|upgrade-all|remove|depfix|resume|install-template|remove-template|undo)
 			die "O comando '$CMD' precisa ser executado como root (para só simular: -dry_run=on)." ;;
 	esac
 	die "O comando '$CMD' precisa ser executado como root."
@@ -117,7 +117,7 @@ take_lock() {
 load_slackpkg_conf() {
 	local k v line
 	SP_CONFDIR=${SLACKPKG_CONFDIR:-/etc/slackpkg}
-	SP_WORKDIR="" SP_WGETFLAGS="" SP_CHECKMD5="" SP_BATCH="" SP_DEFAULT_ANSWER=""
+	SP_WORKDIR="" SP_WGETFLAGS="" SP_CHECKMD5="" SP_CHECKGPG="" SP_BATCH="" SP_DEFAULT_ANSWER=""
 	SP_MIRROR="" SP_SLACKVER="" SP_BLACKLIST=""
 	WGET_OPTS=()
 	BL_PATTERNS=()
@@ -125,12 +125,12 @@ load_slackpkg_conf() {
 	if [ -r "$SP_CONFDIR/slackpkg.conf" ]; then
 		while IFS='=' read -r k v; do
 			case "$k" in
-				WORKDIR|WGETFLAGS|CHECKMD5|BATCH|DEFAULT_ANSWER) printf -v "SP_$k" '%s' "$v" ;;
+				WORKDIR|WGETFLAGS|CHECKMD5|CHECKGPG|BATCH|DEFAULT_ANSWER) printf -v "SP_$k" '%s' "$v" ;;
 			esac
 		done < <(
-			unset WORKDIR WGETFLAGS CHECKMD5 BATCH DEFAULT_ANSWER
+			unset WORKDIR WGETFLAGS CHECKMD5 CHECKGPG BATCH DEFAULT_ANSWER
 			. "$SP_CONFDIR/slackpkg.conf" >/dev/null 2>&1
-			for k in WORKDIR WGETFLAGS CHECKMD5 BATCH DEFAULT_ANSWER; do
+			for k in WORKDIR WGETFLAGS CHECKMD5 CHECKGPG BATCH DEFAULT_ANSWER; do
 				printf '%s=%s\n' "$k" "${!k}"
 			done
 		)
@@ -138,6 +138,7 @@ load_slackpkg_conf() {
 	case "$SP_DEFAULT_ANSWER" in y|yes) SP_DEFAULT_ANSWER=y ;; n|no) SP_DEFAULT_ANSWER=n ;; *) SP_DEFAULT_ANSWER="" ;; esac
 	case "$SP_BATCH" in on|off) ;; *) SP_BATCH="" ;; esac
 	case "$SP_CHECKMD5" in on|off) ;; *) SP_CHECKMD5="" ;; esac
+	case "$SP_CHECKGPG" in on|off) ;; *) SP_CHECKGPG="" ;; esac
 	[ -n "$SP_WGETFLAGS" ] && read -ra WGET_OPTS <<<"$SP_WGETFLAGS"
 	# Mirror ativo: primeira linha não comentada, como o slackpkg faz
 	if [ -r "$SP_CONFDIR/mirrors" ]; then
@@ -188,6 +189,7 @@ load_config() {
 	: "${SLACKPKG_PKGLIST:=${SP_WORKDIR:-/var/lib/slackpkg}/pkglist}"
 	: "${SLACKPKGPLUS_CONF:=/etc/slackpkg/slackpkgplus.conf}"
 	: "${REBUILD_RDEPS:=ask}" "${FETCH_DEPS:=on}" "${SELFCHECK:=on}"
+	: "${CHECKGPG:=${SP_CHECKGPG:-on}}"
 }
 
 system_setup() {
@@ -198,9 +200,11 @@ system_setup() {
 	# Com -dry_run=on os comandos que alteram o sistema só mostram o plano:
 	# não precisam de root nem da trava.
 	case "$CMD" in
-		install|reinstall|upgrade|upgrade-all|remove|depfix|resume|install-template|remove-template)
+		install|reinstall|upgrade|upgrade-all|remove|depfix|resume|install-template|remove-template|undo)
 			[ "$DRY_RUN" = on ] || { need_root; take_lock; } ;;
-		mark|clean-cache)
+		clean-cache)
+			[ "$DRY_RUN" = on ] && [ "${ARGS[0]}" = old ] || { need_root; take_lock; } ;;
+		mark)
 			need_root; take_lock ;;
 		update)
 			take_lock ;;
@@ -246,7 +250,9 @@ Comandos:
   orphans                lista dependências que ninguém mais usa
   download pacote...     prepara SlackBuild + fontes sem compilar
   mark dep|explicit p... marca como instalado por dependência ou explícito
-  clean-cache            apaga fontes, pacotes e diretórios de build em cache
+  clean-cache [old]      apaga o cache inteiro; "old" só o que não serve mais
+  history [N|pacote]     últimas transações (ou as de um pacote)
+  undo                   desfaz a última transação
   version                versão instalada e se há versão nova do slackdep
   config                 configurações em uso e o que foi lido do slackpkg
   help                   ajuda completa
@@ -267,6 +273,7 @@ Opções (podem vir em qualquer posição):
   -rebuild_rdeps=ask|on|off
                          recompilar quem depende do que foi atualizado
   -checkmd5=on|off       conferir MD5 dos códigos-fonte
+  -checkgpg=on|off       exigir assinatura GPG nas árvores marcadas em SBOGPG
   -keep_build=on|off     manter o diretório de compilação
   -jobs=N                compilação paralela (MAKEFLAGS=-jN)
   -batch=on|off          não perguntar; usar -default_answer
@@ -279,6 +286,7 @@ Arquivos:
   $WORKDIR/index/   índices
   $WORKDIR/registry pacotes instalados pelo slackdep (explícito/dependência)
   $WORKDIR/deps/    arquivos .dep baixados dos repositórios do slackpkg+
+  $WORKDIR/history  histórico de transações (history, undo)
   $LOGDIR/    logs de compilação
   $CACHEDIR/  fontes e pacotes gerados
 EOF
@@ -369,7 +377,9 @@ update_tree() {
 	mkdir -p "$WORKDIR/trees" "$WORKDIR/index" || die "Sem permissão de escrita em $WORKDIR"
 	info "Atualizando a árvore '$t' ($url, ramo $br)"
 	if [ -d "$dir/.git" ]; then
-		git -C "$dir" fetch -q --depth 1 origin "$br" &&
+		git -C "$dir" fetch -q --depth 1 origin "$br" || { warn "Falha ao atualizar '$t'."; return 1; }
+		# A assinatura é conferida ANTES de a árvore local mudar
+		tree_gpg_ok "$t" "$dir" FETCH_HEAD || { warn "Árvore '$t' mantida como estava."; return 1; }
 		git -C "$dir" reset -q --hard FETCH_HEAD &&
 		git -C "$dir" clean -qfdx || { warn "Falha ao atualizar '$t'."; return 1; }
 		# Mantém o clone raso enxuto
@@ -379,6 +389,7 @@ update_tree() {
 		rm -rf "$dir"
 		git clone -q --depth 1 --single-branch --branch "$br" "$url" "$dir" ||
 			{ warn "Falha ao clonar '$t'."; rm -rf "$dir"; return 1; }
+		tree_gpg_ok "$t" "$dir" HEAD || { warn "Árvore '$t' descartada."; rm -rf "$dir"; return 1; }
 	fi
 	build_index "$t"
 }
@@ -1152,19 +1163,23 @@ build_pkg() {
 }
 
 install_built() {
-	local n=$1 b
+	local n=$1 b old=${INST[$1]} act=${ACTION[$1]}
 	if [ -n "${INST[$n]}" ]; then
 		upgradepkg --reinstall "$BUILT_PKG" || return 1
 	else
 		installpkg "$BUILT_PKG" || return 1
+		act=install
 	fi
 	b=${BUILT_PKG##*/}
 	INST[$n]=${b%.t[gblx]z}
+	[ "$act" = build ] && act=upgrade
+	hist_add "$act" "$n" "$old" "${INST[$n]}"
 }
 
 execute_plan() {
 	local n bins=() reason left
 	EXECUTING=1
+	hist_begin
 	for n in "${ORDER[@]}"; do
 		[ "${ACTION[$n]}" = bin ] && bins+=("$n")
 	done
@@ -1182,6 +1197,7 @@ execute_plan() {
 				die "O slackpkg não instalou '$n'. Nada foi compilado. Depois de resolver: slackdep resume"
 			fi
 			reg_set "$n" dep
+			hist_add bin "$n" "" "${INST[$n]}"
 			ACTION[$n]=done
 		done
 	fi
@@ -1229,6 +1245,13 @@ cmd_trees() {
 		[ "$t" = "$TREE" ] && mark="*"
 		printf '%s %s%-10s%s ramo %-10s %s\n' "$mark" "$c_bld" "$t" "$c_off" "${SBOBRANCH[$t]:-master}" "${SBOREPO[$t]}"
 		printf '             %s%s%s\n' "$c_gry" "$(tree_status "$t")" "$c_off"
+		if [ "${SBOGPG[$t]}" = on ]; then
+			if [ "$CHECKGPG" = on ]; then
+				printf '             %sassinatura GPG exigida a cada update%s\n' "$c_gry" "$c_off"
+			else
+				printf '             %sassinatura GPG não conferida (CHECKGPG=off)%s\n' "$c_gry" "$c_off"
+			fi
+		fi
 	done
 	[ "$TREE" = ask ] && echo "(TREE=ask: a árvore é perguntada a cada uso)"
 	if [ -n "$LOCALREPO" ]; then
@@ -1636,9 +1659,11 @@ cmd_remove() {
 	fi
 	echo
 	ask "Remover ${#final[@]} pacote(s)?" s || cleanup 0
+	hist_begin
 	for n in "${final[@]}"; do
 		info "Removendo ${INST[$n]}"
 		if removepkg "${INST[$n]}"; then
+			hist_add remove "$n" "${INST[$n]}" "" "${REG_REASON[$n]}"
 			reg_del "$n"
 		else
 			EXIT_CODE=1
@@ -1704,6 +1729,10 @@ cmd_mark() {
 
 cmd_clean_cache() {
 	local d
+	if [ "$1" = old ]; then
+		clean_cache_old
+		return
+	fi
 	echo "Espaço ocupado:"
 	for d in "$CACHEDIR/sources" "$OUTPUT" "$BUILDROOT"; do
 		[ -e "$d" ] && du -sh "$d"
@@ -1904,6 +1933,265 @@ cmd_check_libs() {
 	echo "${#broken[@]} pacote(s) com bibliotecas ausentes. Para recompilar os que vêm do SBo:"
 	echo "  slackdep reinstall ${broken[*]}"
 	EXIT_CODE=100
+}
+
+#------------------------------------------------------------------------
+# Histórico de transações e "undo"
+#
+# $WORKDIR/history: uma linha por pacote alterado,
+#   data|transação|comando|ação|nome|pacote antigo|pacote novo|motivo
+# Cada execução que altera o sistema é uma transação. "undo" desfaz a
+# última usando os pacotes guardados em $OUTPUT.
+
+HISTFILE_SD() { echo "$WORKDIR/history"; }
+
+hist_begin() { TXID=${TXID:-$(date +%Y%m%d%H%M%S)-$$}; }
+
+# hist_add ação nome antigo novo [motivo]
+hist_add() {
+	hist_begin
+	printf '%s|%s|%s|%s|%s|%s|%s|%s\n' "$(date '+%F %H:%M')" "$TXID" "$CMD" "$1" "$2" "$3" "$4" "$5" \
+		>> "$(HISTFILE_SD)" 2>/dev/null
+}
+
+# Última transação que ainda pode ser desfeita (LAST_TX); 1 se não houver
+last_tx() {
+	local d tx cmd act name rest
+	local -A undone
+	LAST_TX=""
+	[ -r "$(HISTFILE_SD)" ] || return 1
+	while IFS='|' read -r d tx cmd act name rest; do
+		[ "$act" = undone ] && undone[$name]=1
+	done < "$(HISTFILE_SD)"
+	while IFS='|' read -r d tx cmd act name rest; do
+		[ "$cmd" = undo ] && continue
+		[ -n "${undone[$tx]}" ] && continue
+		LAST_TX=$tx
+	done < "$(HISTFILE_SD)"
+	[ -n "$LAST_TX" ]
+}
+
+# slackdep history [N|pacote] — últimas N transações (padrão 10) ou as de um pacote
+cmd_history() {
+	local arg=$1 max=10 filter="" d tx cmd act name old new reason prev="" txt
+	local -A undone show
+	local order=()
+	[ -r "$(HISTFILE_SD)" ] || { echo "Histórico vazio."; return; }
+	if [[ $arg =~ ^[0-9]+$ ]]; then max=$arg; elif [ -n "$arg" ]; then filter=$arg; max=100000; fi
+	while IFS='|' read -r d tx cmd act name old new reason; do
+		if [ "$act" = undone ]; then undone[$name]=1; continue; fi
+		[ -n "$filter" ] && [ "$name" != "$filter" ] && continue
+		[ -n "${show[$tx]}" ] || order+=("$tx")
+		show[$tx]=1
+	done < "$(HISTFILE_SD)"
+	[ ${#order[@]} -gt 0 ] || { echo "Nada no histórico${filter:+ para '$filter'}."; return; }
+	show=()
+	local start=$(( ${#order[@]} - max ))
+	[ "$start" -lt 0 ] && start=0
+	for tx in "${order[@]:$start}"; do show[$tx]=1; done
+	while IFS='|' read -r d tx cmd act name old new reason; do
+		[ "$act" = undone ] && continue
+		[ -n "${show[$tx]}" ] || continue
+		[ -n "$filter" ] && [ "$name" != "$filter" ] && continue
+		if [ "$tx" != "$prev" ]; then
+			[ -n "$prev" ] && echo
+			printf '%s%s  slackdep %s%s%s\n' "$c_bld" "$d" "$cmd" "$c_off" "${undone[$tx]:+  ${c_yel}(desfeita)${c_off}}"
+			prev=$tx
+		fi
+		case "$act" in
+			install)   txt="instalado   $new" ;;
+			bin)       txt="binário     $new" ;;
+			upgrade)   txt="atualizado  $old -> $new" ;;
+			reinstall) txt="reinstalado $new" ;;
+			rebuild)   txt="recompilado $new" ;;
+			remove)    txt="removido    $old" ;;
+			restore)   txt="restaurado  $new" ;;
+			*)         txt="$act $old $new" ;;
+		esac
+		echo "    $txt"
+	done < "$(HISTFILE_SD)"
+}
+
+# Arquivo de pacote guardado em $OUTPUT para um nome completo (PKG_FILE)
+cached_pkg() {
+	local f
+	PKG_FILE=""
+	for f in "$OUTPUT/$1".t[gblx]z; do
+		[ -f "$f" ] && { PKG_FILE=$f; return 0; }
+	done
+	return 1
+}
+
+# slackdep undo — desfaz a última transação
+cmd_undo() {
+	local d tx cmd act name old new reason i target
+	local lines=() steps=() skipped=0
+	load_installed
+	load_registry
+	if ! last_tx; then
+		echo "Nada a desfazer."
+		return
+	fi
+	target=$LAST_TX
+	while IFS= read -r d; do lines+=("$d"); done < <(grep -F "|$target|" "$(HISTFILE_SD)")
+	IFS='|' read -r d tx cmd _ <<<"${lines[0]}"
+	echo "Desfazendo a transação de $d (slackdep $cmd):"
+	# Em ordem inversa: quem depende sai antes da dependência
+	for ((i = ${#lines[@]} - 1; i >= 0; i--)); do
+		IFS='|' read -r d tx cmd act name old new reason <<<"${lines[$i]}"
+		case "$act" in
+			install|bin)
+				if [ "${INST[$name]}" = "$new" ]; then
+					steps+=("rm|$name|$new||")
+					printf '  [%sremover   %s] %s\n' "$c_red" "$c_off" "$new"
+				else
+					skipped=1; printf '  [%signorado   %s] %s não está mais como foi instalado\n' "$c_gry" "$c_off" "$name"
+				fi ;;
+			upgrade|reinstall|rebuild)
+				if [ "$old" = "$new" ]; then
+					printf '  [%signorado   %s] %s foi só recompilado (mesma versão)\n' "$c_gry" "$c_off" "$name"
+				elif [ "${INST[$name]}" != "$new" ]; then
+					skipped=1; printf '  [%signorado   %s] %s não está mais na versão %s\n' "$c_gry" "$c_off" "$name" "$new"
+				elif cached_pkg "$old"; then
+					steps+=("up|$name|$old|$PKG_FILE|")
+					printf '  [%svoltar    %s] %s -> %s\n' "$c_yel" "$c_off" "$new" "$old"
+				else
+					skipped=1; printf '  [%simpossível%s] %s: o pacote %s não está em %s\n' "$c_red" "$c_off" "$name" "$old" "$OUTPUT"
+				fi ;;
+			remove)
+				if [ -n "${INST[$name]}" ]; then
+					printf '  [%signorado   %s] %s já está instalado de novo\n' "$c_gry" "$c_off" "$name"
+				elif cached_pkg "$old"; then
+					steps+=("in|$name|$old|$PKG_FILE|$reason")
+					printf '  [%sreinstalar%s] %s\n' "$c_blu" "$c_off" "$old"
+				else
+					skipped=1; printf '  [%simpossível%s] %s: o pacote %s não está em %s\n' "$c_red" "$c_off" "$name" "$old" "$OUTPUT"
+				fi ;;
+		esac
+	done
+	if [ ${#steps[@]} -eq 0 ]; then
+		echo "  nada pode ser desfeito nesta transação."
+		return
+	fi
+	[ "$skipped" = 1 ] && warn "Parte da transação não pode ser desfeita; o restante segue."
+	if [ "$DRY_RUN" = on ]; then
+		dry_run_end
+		return
+	fi
+	echo
+	ask "Desfazer ${#steps[@]} ação(ões)?" n || cleanup 0
+	CMD=undo
+	TXID=""
+	for d in "${steps[@]}"; do
+		IFS='|' read -r act name new old reason <<<"$d"
+		case "$act" in
+			rm) if removepkg "$new"; then reg_del "$name"; hist_add remove "$name" "$new" ""; else EXIT_CODE=1; fi ;;
+			up) if upgradepkg --reinstall "$old"; then hist_add restore "$name" "${INST[$name]}" "$new"; else EXIT_CODE=1; fi ;;
+			in) if installpkg "$old"; then
+					TREE=${TREE:--}
+					[ -n "$reason" ] && reg_set "$name" "$reason"
+					hist_add restore "$name" "" "$new"
+				else EXIT_CODE=1; fi ;;
+		esac
+	done
+	hist_add undone "$target" "" ""
+	info "Transação desfeita."
+}
+
+# clean-cache old — limpa só o que não serve mais: pacotes gerados que não
+# estão instalados (preservando os que o "undo" ainda usaria), fontes de
+# pacotes desinstalados ou de versões antigas, e restos de compilação.
+clean_cache_old() {
+	local f b n d url del=() line
+	local -A keep want
+	choose_tree
+	load_state
+	for n in "${!INST[@]}"; do keep[${INST[$n]}]=1; done
+	if last_tx; then
+		while IFS='|' read -r _ _ _ _ _ b d _; do
+			[ -n "$b" ] && keep[$b]=1
+			[ -n "$d" ] && keep[$d]=1
+		done < <(grep -F "|$LAST_TX|" "$(HISTFILE_SD)")
+	fi
+	for f in "$OUTPUT"/*.t[gblx]z; do
+		[ -f "$f" ] || continue
+		b=${f##*/}
+		[ -n "${keep[${b%.t[gblx]z}]}" ] || del+=("$f")
+	done
+	for d in "$CACHEDIR"/sources/*/; do
+		[ -d "$d" ] || continue
+		d=${d%/}
+		n=${d##*/}
+		if [ -z "${INST[$n]}" ]; then
+			del+=("$d")
+			continue
+		fi
+		want=()
+		for url in ${I_DL[$n]} ${I_DL64[$n]}; do
+			b=${url%%\?*}
+			want[${b##*/}]=1
+		done
+		for f in "$d"/*; do
+			[ -e "$f" ] || continue
+			[ -n "${want[${f##*/}]}" ] || del+=("$f")
+		done
+	done
+	for f in "$BUILDROOT"/*; do
+		[ -e "$f" ] && del+=("$f")
+	done
+	if [ ${#del[@]} -eq 0 ]; then
+		echo "Nada a limpar: o cache só tem o que está em uso."
+		return
+	fi
+	echo "Itens sem uso (pacotes não instalados, fontes antigos, restos de compilação):"
+	du -sh "${del[@]}" 2>/dev/null | sed 's/^/  /'
+	line=$(du -sch "${del[@]}" 2>/dev/null | tail -n1)
+	echo "Total: ${line%%[[:space:]]*}"
+	if [ "$DRY_RUN" = on ]; then
+		dry_run_end
+		return
+	fi
+	ask "Apagar esses ${#del[@]} item(ns)?" n || cleanup 0
+	rm -rf "${del[@]}"
+	info "Cache limpo."
+}
+
+#------------------------------------------------------------------------
+# Assinatura GPG da árvore
+#
+# Com CHECKGPG=on (padrão: o CHECKGPG do slackpkg.conf), as árvores marcadas
+# em SBOGPG só são atualizadas se o commit baixado tiver assinatura GPG
+# válida, de uma chave presente no chaveiro do root. A árvore oficial 15.0
+# tem os commits assinados; a do Ponce (-current) não é assinada.
+
+# tree_sig dir ref — SIG_STATUS (formato %G? do git), SIG_WHO e SIG_KEY
+tree_sig() {
+	SIG_STATUS="" SIG_WHO="" SIG_KEY=""
+	IFS='|' read -r SIG_STATUS SIG_WHO SIG_KEY < <(
+		git -c safe.directory="$1" -C "$1" log -1 --format='%G?|%GS|%GK' "$2" 2>/dev/null)
+}
+
+# tree_gpg_ok árvore dir ref — 0 se pode usar o commit
+tree_gpg_ok() {
+	local t=$1
+	[ "$CHECKGPG" = on ] && [ "${SBOGPG[$t]}" = on ] || return 0
+	command -v gpg >/dev/null 2>&1 || { warn "gpg não encontrado: não é possível conferir a assinatura de '$t'."; return 1; }
+	tree_sig "$2" "$3"
+	case "$SIG_STATUS" in
+		G|U)
+			echo "    Assinatura GPG válida: $SIG_WHO (chave $SIG_KEY)"
+			return 0 ;;
+		E)
+			warn "Árvore '$t': o commit é assinado pela chave $SIG_KEY, que não está no chaveiro."
+			echo "         Importe a chave (gpg --recv-keys $SIG_KEY) ou use -checkgpg=off." >&2
+			return 1 ;;
+		N|'')
+			warn "Árvore '$t': o commit baixado NÃO tem assinatura GPG (SBOGPG['$t']=on)."
+			return 1 ;;
+		*)
+			warn "Árvore '$t': assinatura GPG INVÁLIDA (estado $SIG_STATUS, chave $SIG_KEY)."
+			return 1 ;;
+	esac
 }
 
 #------------------------------------------------------------------------
@@ -2445,7 +2733,7 @@ cmd_config() {
 	local t repo url n=0
 	echo "${c_bld}slackdep${c_off}"
 	printf '  %-22s %s\n' "configuração" "$CONFFILE" "WORKDIR" "$WORKDIR" \
-		"BATCH" "$BATCH" "DEFAULT_ANSWER" "$DEFAULT_ANSWER" "CHECKMD5" "$CHECKMD5" \
+		"BATCH" "$BATCH" "DEFAULT_ANSWER" "$DEFAULT_ANSWER" "CHECKMD5" "$CHECKMD5" "CHECKGPG" "$CHECKGPG" \
 		"USE_BINARY" "$USE_BINARY" "REBUILD_RDEPS" "$REBUILD_RDEPS" \
 		"LOCALREPO" "${LOCALREPO:-(não definido)}" "SELF_URL" "${SELF_URL:-(não definido)}"
 	echo
@@ -2460,7 +2748,8 @@ cmd_config() {
 	choose_tree 2>/dev/null
 	printf '  %-22s %s\n' "árvore SBo sugerida" "$TREE" \
 		"WGETFLAGS" "${SP_WGETFLAGS:-(vazio)}" "lista de pacotes" "$SLACKPKG_PKGLIST" \
-		"BATCH / DEFAULT_ANSWER" "${SP_BATCH:-?} / ${SP_DEFAULT_ANSWER:-?}" "CHECKMD5" "${SP_CHECKMD5:-?}"
+		"BATCH / DEFAULT_ANSWER" "${SP_BATCH:-?} / ${SP_DEFAULT_ANSWER:-?}" \
+		"CHECKMD5 / CHECKGPG" "${SP_CHECKMD5:-?} / ${SP_CHECKGPG:-?}"
 	printf '  %-22s %s' "blacklist" "${SP_BLACKLIST:-(não encontrada)}"
 	[ ${#BL_PATTERNS[@]} -gt 0 ] && printf '  (%d entrada(s): %s)' ${#BL_PATTERNS[@]} "${BL_PATTERNS[*]}"
 	echo
