@@ -272,6 +272,10 @@ o slackpkg não tem:
 | `check-libs [pacote...\|all]` | roda o `ldd` nos pacotes `_SBo` e aponta bibliotecas ausentes |
 | `depcheck [pacote...]` | confere as dependências dos pacotes que têm arquivo `.dep` |
 | `depfix [pacote...]` | instala as dependências ausentes apontadas pelos `.dep` |
+| `resume` | continua um plano interrompido por falha de compilação |
+| `generate-template nome` | acrescenta os SlackBuilds instalados ao template do slackpkg |
+| `install-template nome` | instala, com dependências, os SlackBuilds de um template |
+| `remove-template nome` | remove os SlackBuilds de um template |
 | `remove pacote...` | remove, avisa dependentes e oferece remover órfãos |
 | `orphans` | dependências instaladas pelo slackdep que ninguém mais usa |
 | `download pacote...` | prepara SlackBuild + fontes sem compilar |
@@ -364,7 +368,9 @@ Atualização só é proposta quando a versão da árvore é **maior** que a ins
 (`sort -V`) ou, na mesma versão, quando o `BUILD` do SlackBuild subiu (rebuild
 por mudança de soname, comum no -current). Pacotes compilados em versão mais
 nova que a árvore aparecem em `check-updates` como "mantidos" e nunca são
-rebaixados. Só pacotes com tag `_SBo` (ou vindos do repositório local) entram
+rebaixados. No `check-updates`, cada atualização vem com as últimas entradas
+do `ChangeLog.txt` da árvore para aquele pacote (`CHANGELOG=off` desliga).
+Só pacotes com tag `_SBo` (ou vindos do repositório local) entram
 nas atualizações.
 
 Quando vários alvos são atualizados juntos e um é dependência do outro, os
@@ -401,6 +407,53 @@ mais nova publicada. `SELF_URL` diz onde ler:
 
 `SELFCHECK=off` desliga. Sem resposta em poucos segundos, a checagem é
 ignorada em silêncio no `check-updates`.
+
+---
+
+## Templates do slackpkg
+
+O `slackpkg generate-template` só grava no template os pacotes que constam
+na lista de pacotes do slackpkg; os SlackBuilds ficam de fora. Com o plugin:
+
+| Comando do slackpkg | O que o slackdep acrescenta |
+|---|---|
+| `slackpkg generate-template nome` | ao final, inclui no mesmo arquivo os SlackBuilds instalados (SBo e repositório local) que não são dependência |
+| `slackpkg install-template nome` | depois dos binários, compila e instala os SlackBuilds do template, com as dependências |
+| `slackpkg remove-template nome` | depois dos binários, remove os SlackBuilds do template (com os avisos e órfãos do `remove`) |
+
+Os nomes ficam no próprio `/etc/slackpkg/templates/nome.template`, abaixo de
+uma linha `# slackdep:`; o slackpkg ignora o que não conhece. `#include` é
+seguido. Pacotes registrados como dependência não entram: são resolvidos na
+instalação. Os mesmos comandos existem direto no `slackdep`.
+
+---
+
+## Opções de compilação por pacote
+
+`/etc/slackdep/buildopts` guarda as variáveis que cada SlackBuild aceita
+(as do README), uma linha por pacote:
+
+```
+ffmpeg   X264=yes X265=yes OPUS=yes
+qemu     TARGETS="x86_64-softmmu aarch64-softmmu"
+```
+
+Elas são exportadas só na compilação daquele pacote (install, upgrade,
+reinstall e recompilações de dependentes) e aparecem no plano e no `info`.
+
+---
+
+## Retomar um plano interrompido
+
+Se uma compilação falha ou é interrompida no meio de um plano, o que faltou
+fica em `/var/lib/slackdep/resume`. Depois de corrigir o problema:
+
+```bash
+slackdep resume
+```
+
+O plano é refeito só com o pendente; o que já foi instalado não é compilado
+de novo. O arquivo some quando o plano termina.
 
 ---
 
@@ -522,6 +575,8 @@ pelo slackdep, se ele foi pedido (`explicit`) ou entrou como dependência
 | `/etc/slackdep/slackdep.conf` | configuração |
 | `/etc/slackdep/aliases` | aliases de dependências |
 | `/etc/slackdep/upstream` | origem da versão upstream de cada pacote |
+| `/etc/slackdep/buildopts` | opções de compilação por pacote |
+| `/var/lib/slackdep/resume` | plano pendente após uma falha |
 | `/var/lib/slackdep/trees/<árvore>/` | clone raso da árvore |
 | `/var/lib/slackdep/index/<árvore>` | índice (campos separados por `\037`) |
 | `/var/lib/slackdep/registry` | `nome\|motivo\|árvore\|data` |
@@ -566,8 +621,8 @@ O `core-functions.sh` é dividido como o do slackpkg: utilitários e config →
 - A recompilação de dependentes considera só dependentes diretos.
 - `REQUIRES` é a única fonte de dependências; dependências só de runtime não
   declaradas pelo mantenedor do SlackBuild não são vistas.
-- Opções de compilação (variáveis que o README de cada SlackBuild aceita) ainda
-  não são configuráveis por pacote; passe-as pelo ambiente no `install`.
+- O template do slackpkg não guarda a árvore do SBo: o `install-template`
+  usa a árvore configurada no momento.
 
 ## Licença
 

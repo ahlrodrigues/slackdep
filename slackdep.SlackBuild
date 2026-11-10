@@ -31,6 +31,7 @@ install -Dm755 "$CWD/00slackdep.sh"     "$PKG/usr/libexec/slackpkg/functions.d/0
 install -Dm644 "$CWD/slackdep.conf"     "$PKG/etc/slackdep/slackdep.conf.new"
 install -Dm644 "$CWD/aliases"           "$PKG/etc/slackdep/aliases.new"
 install -Dm644 "$CWD/upstream"          "$PKG/etc/slackdep/upstream.new"
+install -Dm644 "$CWD/buildopts"         "$PKG/etc/slackdep/buildopts.new"
 mkdir -p "$PKG/var/lib/slackdep" "$PKG/var/cache/slackdep"
 
 mkdir -p "$PKG/usr/doc/$PRGNAM-$VERSION"

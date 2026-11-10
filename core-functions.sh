@@ -87,7 +87,7 @@ need_args() {
 need_root() {
 	[ "$(id -u)" = 0 ] && return 0
 	case "$CMD" in
-		install|reinstall|upgrade|upgrade-all|remove|depfix)
+		install|reinstall|upgrade|upgrade-all|remove|depfix|resume|install-template|remove-template)
 			die "O comando '$CMD' precisa ser executado como root (para só simular: -dry_run=on)." ;;
 	esac
 	die "O comando '$CMD' precisa ser executado como root."
@@ -192,13 +192,13 @@ load_config() {
 
 system_setup() {
 	TMPDIR=$(mktemp -d /tmp/slackdep.XXXXXX) || { echo "ERRO: mktemp falhou" >&2; exit 1; }
-	trap 'echo; cleanup 130' INT
+	trap 'echo; [ -n "$EXECUTING" ] && save_resume; cleanup 130' INT
 	trap 'cleanup 143' TERM
 
 	# Com -dry_run=on os comandos que alteram o sistema só mostram o plano:
 	# não precisam de root nem da trava.
 	case "$CMD" in
-		install|reinstall|upgrade|upgrade-all|remove|depfix)
+		install|reinstall|upgrade|upgrade-all|remove|depfix|resume|install-template|remove-template)
 			[ "$DRY_RUN" = on ] || { need_root; take_lock; } ;;
 		mark|clean-cache)
 			need_root; take_lock ;;
@@ -238,6 +238,10 @@ Comandos:
   check-upstream [p...|all]
                          versão publicada pelo autor x SlackBuild x instalada
   bump pacote [versão]   leva um SlackBuild local para a versão nova
+  resume                 continua um plano interrompido por falha de compilação
+  generate-template nome acrescenta os SlackBuilds ao template do slackpkg
+  install-template nome  instala os SlackBuilds de um template do slackpkg
+  remove-template nome   remove os SlackBuilds de um template do slackpkg
   remove pacote...       remove, avisa dependentes e oferece remover órfãos
   orphans                lista dependências que ninguém mais usa
   download pacote...     prepara SlackBuild + fontes sem compilar
@@ -697,6 +701,7 @@ load_state() {
 	load_registry
 	load_depfiles
 	apply_depfiles
+	load_buildopts
 	canonicalize_requires
 }
 
@@ -709,6 +714,21 @@ load_state() {
 # Regras automáticas + arquivo $CONF/aliases ("nome-no-sbo nome-real").
 #
 declare -A ALIASES CANON ALIAS_FROM
+
+# Opções de compilação por pacote ($CONF/buildopts: "pacote VAR=valor ...")
+declare -A BUILDOPTS
+load_buildopts() {
+	local f n rest
+	BUILDOPTS=()
+	for f in "$CONF/buildopts" "$SELFDIR/buildopts"; do
+		[ -r "$f" ] || continue
+		while read -r n rest; do
+			case "$n" in ''|\#*) continue ;; esac
+			[ -n "$rest" ] && BUILDOPTS[$n]=$rest
+		done < "$f"
+		break
+	done
+}
 
 load_aliases() {
 	local f a b
@@ -981,6 +1001,7 @@ show_plan() {
 		esac
 		role=""
 		[ -n "${IS_TARGET[$n]}" ] || [ "${ACTION[$n]}" = rebuild ] || role="  ${c_gry}(dependência)${c_off}"
+		[ "${ACTION[$n]}" != bin ] && [ -n "${BUILDOPTS[$n]}" ] && role+="  ${c_gry}[${BUILDOPTS[$n]}]${c_off}"
 		printf '  [%s%-10s%s] %s%s\n' "$clr" "$txt" "$c_off" "$detail" "$role"
 		PLAN_COUNT=$((PLAN_COUNT + 1))
 	done
@@ -1101,8 +1122,14 @@ build_pkg() {
 	marker=$TMPDIR/marker-$n
 	touch "$marker"
 	info "Compilando $n-${I_VER[$n]}  (log: $log)"
+	[ -n "${BUILDOPTS[$n]}" ] && echo "    Opções (buildopts): ${BUILDOPTS[$n]}"
 	(
 		cd "$BDIR" || exit 1
+		if [ -n "${BUILDOPTS[$n]}" ]; then
+			# Mesmo nível de confiança do slackdep.conf: arquivo do root
+			declare -a bopts="(${BUILDOPTS[$n]})"
+			export "${bopts[@]}"
+		fi
 		export OUTPUT MAKEFLAGS="-j$JOBS" TMP="$BUILDROOT/tmp-$n"
 		# SlackBuild local mantém a própria tag; os do SBo saem como _SBo
 		[ -n "${I_SRC[$n]}" ] || export TAG=_SBo
@@ -1137,6 +1164,7 @@ install_built() {
 
 execute_plan() {
 	local n bins=() reason left
+	EXECUTING=1
 	for n in "${ORDER[@]}"; do
 		[ "${ACTION[$n]}" = bin ] && bins+=("$n")
 	done
@@ -1149,8 +1177,12 @@ execute_plan() {
 		SLACKDEP_NESTED=1 slackpkg -batch=on -default_answer=y install "${bins[@]/%/,}"
 		load_installed
 		for n in "${bins[@]}"; do
-			[ -n "${INST[$n]}" ] || die "O slackpkg não instalou '$n'. Nada foi compilado."
+			if [ -z "${INST[$n]}" ]; then
+				save_resume
+				die "O slackpkg não instalou '$n'. Nada foi compilado. Depois de resolver: slackdep resume"
+			fi
 			reg_set "$n" dep
+			ACTION[$n]=done
 		done
 	fi
 
@@ -1174,9 +1206,14 @@ execute_plan() {
 				case "${ACTION[$n]}" in build|upgrade|reinstall|rebuild) left+=("$n") ;; esac
 			done
 			warn "Interrompido. Não processados: ${left[*]}"
+			save_resume
+			EXECUTING=""
+			echo "         Depois de corrigir o problema, continue com: slackdep resume"
 			return 1
 		fi
 	done
+	EXECUTING=""
+	rm -f "$(RESUMEFILE)"
 	echo
 	info "Concluído."
 }
@@ -1277,6 +1314,7 @@ cmd_info() {
 		[ -n "${INST[$n]}" ] && printf '  %s' "${INST[$n]}"
 		[ -n "${REG_REASON[$n]}" ] && printf '  (slackdep: %s)' "${REG_REASON[$n]}"
 		echo
+		[ -n "${BUILDOPTS[$n]}" ] && echo "Opções:     ${BUILDOPTS[$n]}  (buildopts)"
 		if [ -n "${I_REQ[$n]}" ]; then
 			echo "Requer:"
 			for d in ${I_REQ[$n]}; do
@@ -1379,8 +1417,7 @@ cmd_rdeps() {
 
 cmd_install() {
 	local n targets=()
-	choose_tree
-	load_state
+	[ -n "$STATE_LOADED" ] || { choose_tree; load_state; }
 	for n in "$@"; do
 		if [ "$CMD" != install ] && [ -z "${INST[$n]}" ]; then
 			warn "'$n' não está instalado; use: slackdep install $n"
@@ -1453,6 +1490,11 @@ cmd_check_updates() {
 		for n in "${OUTDATED[@]}"; do
 			pkg_split "${INST[$n]}"
 			printf '  %-30s %s-%s -> %s%s-%s%s\n' "$n" "$P_VER" "$P_BUILD" "$c_red" "${I_VER[$n]}" "${I_BLD[$n]}" "$c_off"
+			if [ "${CHANGELOG:-on}" = on ]; then
+				while IFS= read -r src; do
+					printf '      %s%s%s\n' "$c_gry" "$src" "$c_off"
+				done < <(pkg_changelog "$n" 5)
+			fi
 		done
 		EXIT_CODE=100
 	fi
@@ -1541,8 +1583,7 @@ compute_orphans() {
 
 cmd_remove() {
 	local n p d targets=() dependents blocked=0 final=()
-	choose_tree
-	load_state
+	[ -n "$STATE_LOADED" ] || { choose_tree; load_state; }
 	for n in "$@"; do
 		if [ -z "${INST[$n]}" ]; then
 			warn "'$n' não está instalado."
@@ -1863,6 +1904,192 @@ cmd_check_libs() {
 	echo "${#broken[@]} pacote(s) com bibliotecas ausentes. Para recompilar os que vêm do SBo:"
 	echo "  slackdep reinstall ${broken[*]}"
 	EXIT_CODE=100
+}
+
+#------------------------------------------------------------------------
+# Templates do slackpkg
+#
+# O "slackpkg generate-template" só grava no template os pacotes que estão
+# na lista de pacotes do slackpkg, então os SlackBuilds ficam de fora. O
+# slackdep completa o mesmo arquivo com eles e, na volta, instala (com as
+# dependências) ou remove os SlackBuilds de um template. O plugin chama
+# estes comandos ao final dos comandos *-template do slackpkg.
+
+template_file() {
+	TEMPLATE_FILE=${SLACKPKG_TEMPLATEDIR:-$SP_CONFDIR/templates}/${1%.template}.template
+}
+
+# Imprime os nomes de pacote de um template, seguindo "#include outro"
+template_names() {
+	local f=$1 depth=${2:-0} line inc
+	[ -r "$f" ] || return 0
+	while IFS= read -r line; do
+		case "$line" in
+			'#include '*)
+				inc=${line#\#include }
+				inc=${inc%%[[:space:]]*}
+				[ "$depth" -lt 5 ] && template_names "${f%/*}/${inc%.template}.template" $((depth + 1))
+			;;
+			''|\#*) ;;
+			*) echo "${line%%[[:space:]]*}" ;;
+		esac
+	done < "$f"
+}
+
+# Acrescenta ao template os SlackBuilds instalados (SBo e repositório local)
+# que não são dependência: as dependências são resolvidas na instalação.
+cmd_generate_template() {
+	local n add=() name
+	local -A have
+	template_file "$1"
+	load_installed
+	local_scan
+	USE_BINARY=on load_binaries
+	load_registry
+	while read -r name; do have[$name]=1; done < <(template_names "$TEMPLATE_FILE")
+	for n in $(printf '%s\n' "${!INST[@]}" | sort); do
+		is_sbo_installed "$n" || continue
+		[ -n "${BIN[$n]}" ] && continue            # o slackpkg já cuida
+		[ "${REG_REASON[$n]}" = dep ] && continue
+		[ -n "${have[$n]}" ] && continue
+		add+=("$n")
+	done
+	if [ ${#add[@]} -eq 0 ]; then
+		echo "slackdep: nenhum SlackBuild a acrescentar ao template ${TEMPLATE_FILE##*/}."
+		return
+	fi
+	if [ "$DRY_RUN" = on ]; then
+		echo "slackdep: acrescentaria a ${TEMPLATE_FILE##*/}: ${add[*]}"
+		dry_run_end
+		return
+	fi
+	mkdir -p "${TEMPLATE_FILE%/*}" 2>/dev/null
+	{
+		grep -qs '^# slackdep:' "$TEMPLATE_FILE" ||
+			echo "# slackdep: SlackBuilds (SBo e repositório local); instalados com as dependências pelo install-template"
+		printf '%s\n' "${add[@]}"
+	} >> "$TEMPLATE_FILE" 2>/dev/null || die "Sem permissão de escrita em $TEMPLATE_FILE"
+	echo "slackdep: ${#add[@]} SlackBuild(s) acrescentado(s) a ${TEMPLATE_FILE##*/}: ${add[*]}"
+}
+
+cmd_install_template() {
+	local n targets=()
+	template_file "$1"
+	[ -r "$TEMPLATE_FILE" ] || die "Template não encontrado: $TEMPLATE_FILE"
+	choose_tree
+	load_state
+	STATE_LOADED=1
+	while read -r n; do
+		[ -n "${I_VER[$n]}" ] && [ -z "${INST[$n]}" ] && [ -z "${BIN[$n]}" ] && targets+=("$n")
+	done < <(template_names "$TEMPLATE_FILE" | sort -u)
+	if [ ${#targets[@]} -eq 0 ]; then
+		echo "slackdep: todos os SlackBuilds do template ${TEMPLATE_FILE##*/} já estão instalados."
+		return
+	fi
+	echo "slackdep: SlackBuilds do template ${TEMPLATE_FILE##*/}: ${targets[*]}"
+	CMD=install
+	cmd_install "${targets[@]}"
+}
+
+cmd_remove_template() {
+	local n targets=()
+	template_file "$1"
+	[ -r "$TEMPLATE_FILE" ] || die "Template não encontrado: $TEMPLATE_FILE"
+	choose_tree
+	load_state
+	STATE_LOADED=1
+	while read -r n; do
+		is_sbo_installed "$n" && [ -z "${BIN[$n]}" ] && targets+=("$n")
+	done < <(template_names "$TEMPLATE_FILE" | sort -u)
+	if [ ${#targets[@]} -eq 0 ]; then
+		echo "slackdep: nenhum SlackBuild do template ${TEMPLATE_FILE##*/} está instalado."
+		return
+	fi
+	CMD=remove
+	cmd_remove "${targets[@]}"
+}
+
+#------------------------------------------------------------------------
+# Fila retomável
+#
+# Se uma compilação falha (ou é interrompida) no meio de um plano, o que
+# faltou fica em $WORKDIR/resume. "slackdep resume" refaz o plano só com o
+# que ficou pendente; o que já foi instalado não é compilado de novo.
+
+RESUMEFILE() { echo "$WORKDIR/resume"; }
+
+save_resume() {
+	local n f t
+	f=$(RESUMEFILE)
+	{
+		printf 'tree|%s\ncmd|%s\ndate|%s\n' "$TREE" "$CMD" "$(date '+%F %H:%M')"
+		for n in "${ORDER[@]}"; do
+			case "${ACTION[$n]}" in build|upgrade|reinstall|rebuild|bin) ;; *) continue ;; esac
+			t=0
+			[ -n "${IS_TARGET[$n]}" ] && t=1
+			printf 'item|%s|%s|%s|%s\n' "$n" "${ACTION[$n]}" "$t" "${REBUILD_WHY[$n]}"
+		done
+	} > "$f" 2>/dev/null
+}
+
+cmd_resume() {
+	local f k a b c d targets=() others=() when=""
+	f=$(RESUMEFILE)
+	if [ ! -s "$f" ]; then
+		echo "Nada a retomar."
+		return
+	fi
+	while IFS='|' read -r k a b c d; do
+		case "$k" in
+			tree) TREE=$a ;;
+			cmd)  CMD=$a ;;
+			date) when=$a ;;
+			item)
+				if [ "$c" = 1 ]; then targets+=("$a"); else others+=("$a"); fi
+				if [ "$b" = rebuild ]; then FORCE_REBUILD[$a]=1; REBUILD_WHY[$a]=$d; fi
+			;;
+		esac
+	done < "$f"
+	choose_tree
+	load_state
+	resolve_targets "${targets[@]}"
+	for a in "${others[@]}"; do resolve "$a" 0; done
+	check_missing
+	echo "Retomando o plano interrompido em $when (árvore $TREE):"
+	show_plan
+	if [ "$PLAN_COUNT" -eq 0 ]; then
+		echo "  nada pendente: tudo já foi instalado."
+		[ "$DRY_RUN" = on ] || rm -f "$f"
+		return
+	fi
+	show_readme_notes
+	if [ "$DRY_RUN" = on ]; then
+		dry_run_end
+		return
+	fi
+	echo
+	ask "Prosseguir com $PLAN_COUNT ação(ões)?" s || cleanup 0
+	execute_plan
+}
+
+#------------------------------------------------------------------------
+# ChangeLog da árvore
+#
+# O clone da árvore é raso (sem histórico git), mas o ChangeLog.txt do SBo
+# vem junto. pkg_changelog mostra as entradas mais recentes de um pacote,
+# parando na que cita a versão instalada.
+pkg_changelog() {
+	local n=$1 max=${2:-5} stop=""
+	[ -z "${I_SRC[$n]}" ] && [ -r "$TREEDIR/ChangeLog.txt" ] || return 0
+	[ -n "${INST[$n]}" ] && { pkg_split "${INST[$n]}"; stop=$P_VER; }
+	awk -v loc="${I_LOC[$n]}:" -v max="$max" -v stop="$stop" '
+		/^(Mon|Tue|Wed|Thu|Fri|Sat|Sun) / { date = $3 " " $2 " " $NF; next }
+		index($0, loc) == 1 {
+			txt = substr($0, length(loc) + 2)
+			if (stop != "" && index(txt, stop)) exit
+			print date ": " txt
+			if (++c >= max) exit
+		}' "$TREEDIR/ChangeLog.txt"
 }
 
 #------------------------------------------------------------------------

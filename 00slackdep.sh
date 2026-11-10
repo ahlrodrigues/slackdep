@@ -12,6 +12,7 @@
 #   slackpkg upgrade rclone          atualiza um pacote _SBo
 #   slackpkg remove qgis             remove, avisa dependentes, oferece órfãos
 #   slackpkg search / info / download / update / check-updates / upgrade-all
+#   slackpkg generate-template / install-template / remove-template
 #
 # Funcionamento:
 #   * Carrega ANTES do slackpkgplus.sh (por isso o "00"), separando os
@@ -138,6 +139,18 @@ if [ -z "$SLACKDEP_NESTED" ] && [ -x "$SLACKDEP_BIN" ]; then
 				sdrc=$?
 				[ "$sdrc" = 100 ] && [ "$rc" = 0 ] && rc=100
 			;;
+			generate-template)
+				# O slackpkg só grava o que está na lista de pacotes dele:
+				# o slackdep completa o template com os SlackBuilds
+				[ -e "$TEMPLATEDIR/$ARG.template" ] && { echo; _slackdep generate-template "$ARG"; }
+			;;
+			install-template)
+				# Binários primeiro (slackpkg); depois os SlackBuilds do template
+				[ -e "$TEMPLATEDIR/$ARG.template" ] && { echo; _slackdep install-template "$ARG"; }
+			;;
+			remove-template)
+				[ -e "$TEMPLATEDIR/$ARG.template" ] && { echo; _slackdep remove-template "$ARG"; }
+			;;
 			upgrade-all)
 				# Sem binários a atualizar, ou atualização aceita: segue para o
 				# SBo. Se o usuário recusou a lista de binários, para tudo.
@@ -154,7 +167,7 @@ if [ -z "$SLACKDEP_NESTED" ] && [ -x "$SLACKDEP_BIN" ]; then
 	}
 
 	case "$CMD" in
-		search|update|check-updates|upgrade-all)
+		search|update|check-updates|upgrade-all|generate-template|install-template|remove-template)
 			# Ctrl+C não deve disparar a parte do SBo
 			trap '_sd_e=$?; _SD_INTERRUPTED=1; (exit $_sd_e); cleanup' 2 14 15
 			trap _slackdep_at_exit EXIT

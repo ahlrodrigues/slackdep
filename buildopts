@@ -1,0 +1,14 @@
+# /etc/slackdep/buildopts
+#
+# Opções de compilação por pacote. Muitos SlackBuilds aceitam variáveis de
+# ambiente descritas no README (o slackdep avisa com "%README%"). Em vez de
+# passá-las à mão a cada instalação, registre aqui: uma linha por pacote,
+# com as variáveis no formato VAR=valor (use aspas se o valor tiver espaços).
+#
+#   pacote  VAR=valor  OUTRA="valor com espaços"
+#
+# Elas são exportadas só durante a compilação daquele pacote, em install,
+# upgrade, reinstall e nas recompilações de dependentes. Exemplos:
+#
+#   ffmpeg   X264=yes X265=yes OPUS=yes
+#   qemu     TARGETS="x86_64-softmmu aarch64-softmmu"
