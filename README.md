@@ -278,6 +278,7 @@ o slackpkg não tem:
 | `mark dep\|explicit pacote...` | ajusta o motivo registrado de um pacote |
 | `clean-cache` | apaga fontes, pacotes gerados e diretórios de build |
 | `version` | versão instalada e se há versão nova publicada |
+| `config` | configurações em uso e o que foi lido do slackpkg |
 
 ### Opções
 
@@ -398,6 +399,34 @@ mais nova publicada. `SELF_URL` diz onde ler:
 
 `SELFCHECK=off` desliga. Sem resposta em poucos segundos, a checagem é
 ignorada em silêncio no `check-updates`.
+
+---
+
+## Configurações do slackpkg
+
+O slackdep lê as configurações do slackpkg (`/etc/slackpkg`) a cada execução
+e segue o mesmo ambiente. `slackdep config` mostra o que foi lido.
+
+| De onde | O que o slackdep usa |
+|---|---|
+| `mirrors` | versão do Slackware do mirror ativo (`slackware64-current`, `slackware64-15.0`...): é a árvore do SBo sugerida em `TREE=ask` e usada em `TREE=auto` |
+| `slackpkg.conf` | `WGETFLAGS` (em todos os downloads), `CHECKMD5`, `BATCH`, `DEFAULT_ANSWER` e `WORKDIR` (lista de pacotes) como padrão, enquanto não definidos no `slackdep.conf` |
+| `blacklist` | pacote cujo **nome** casa com uma entrada não é instalado, atualizado nem recompilado; aparece em `check-updates` como "retido" |
+| `slackpkgplus.conf` | repositórios (`MIRRORPLUS`) para os binários e para os arquivos `.dep` |
+| lista de pacotes (`pkglist`) | binários disponíveis e a **versão do próprio slackdep**, se ele estiver publicado em algum repositório |
+
+Entradas da blacklist por tag, como `[0-9]+_SBo` (usada para o slackpkg não
+mexer nos pacotes do SBo), não casam com nome nenhum e não bloqueiam o
+slackdep. Para reter um pacote: acrescente o nome dele em
+`/etc/slackpkg/blacklist`.
+
+A checagem de versão do slackdep olha primeiro os repositórios do slackpkg
+(sem usar a rede): se houver um pacote `slackdep` mais novo, o aviso indica
+`slackpkg upgrade slackdep`. Depois, consulta `SELF_URL`.
+
+O `slackpkg.conf` é lido em subshell, sem alterar nada do slackpkg.
+`USE_SLACKPKG_CONF=off` no ambiente desliga a leitura e
+`SLACKPKG_CONFDIR` aponta para outro diretório.
 
 ---
 

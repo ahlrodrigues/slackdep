@@ -106,8 +106,74 @@ take_lock() {
 	flock -n 9 || die "Outra instância do slackdep está em execução."
 }
 
+# Lê as configurações do slackpkg para o slackdep seguir o mesmo ambiente:
+#   slackpkg.conf  -> SP_WORKDIR, SP_WGETFLAGS, SP_CHECKMD5, SP_BATCH,
+#                     SP_DEFAULT_ANSWER (padrões usados pelo slackdep.conf)
+#   mirrors        -> SP_MIRROR e SP_SLACKVER (versão do Slackware: "current",
+#                     "15.0"...), que decide a árvore do SBo sugerida
+#   blacklist      -> SP_BLACKLIST (pacotes que o slackdep também não toca)
+# O slackpkg.conf é lido em subshell: nenhuma variável dele vaza para cá.
+# USE_SLACKPKG_CONF=off (ambiente) desliga tudo isso.
+load_slackpkg_conf() {
+	local k v line
+	SP_CONFDIR=${SLACKPKG_CONFDIR:-/etc/slackpkg}
+	SP_WORKDIR="" SP_WGETFLAGS="" SP_CHECKMD5="" SP_BATCH="" SP_DEFAULT_ANSWER=""
+	SP_MIRROR="" SP_SLACKVER="" SP_BLACKLIST=""
+	WGET_OPTS=()
+	BL_PATTERNS=()
+	[ "${USE_SLACKPKG_CONF:-on}" = on ] || return 0
+	if [ -r "$SP_CONFDIR/slackpkg.conf" ]; then
+		while IFS='=' read -r k v; do
+			case "$k" in
+				WORKDIR|WGETFLAGS|CHECKMD5|BATCH|DEFAULT_ANSWER) printf -v "SP_$k" '%s' "$v" ;;
+			esac
+		done < <(
+			unset WORKDIR WGETFLAGS CHECKMD5 BATCH DEFAULT_ANSWER
+			. "$SP_CONFDIR/slackpkg.conf" >/dev/null 2>&1
+			for k in WORKDIR WGETFLAGS CHECKMD5 BATCH DEFAULT_ANSWER; do
+				printf '%s=%s\n' "$k" "${!k}"
+			done
+		)
+	fi
+	case "$SP_DEFAULT_ANSWER" in y|yes) SP_DEFAULT_ANSWER=y ;; n|no) SP_DEFAULT_ANSWER=n ;; *) SP_DEFAULT_ANSWER="" ;; esac
+	case "$SP_BATCH" in on|off) ;; *) SP_BATCH="" ;; esac
+	case "$SP_CHECKMD5" in on|off) ;; *) SP_CHECKMD5="" ;; esac
+	[ -n "$SP_WGETFLAGS" ] && read -ra WGET_OPTS <<<"$SP_WGETFLAGS"
+	# Mirror ativo: primeira linha não comentada, como o slackpkg faz
+	if [ -r "$SP_CONFDIR/mirrors" ]; then
+		while read -r line; do
+			case "$line" in ''|\#*) continue ;; esac
+			SP_MIRROR=$line
+			break
+		done < "$SP_CONFDIR/mirrors"
+	fi
+	if [[ $SP_MIRROR =~ slackware[a-z0-9]*-(current|[0-9]+\.[0-9]+) ]]; then
+		SP_SLACKVER=${BASH_REMATCH[1]}
+	fi
+	if [ -r "$SP_CONFDIR/blacklist" ]; then
+		SP_BLACKLIST=$SP_CONFDIR/blacklist
+		while read -r line; do
+			case "$line" in ''|\#*) continue ;; esac
+			BL_PATTERNS+=("$line")
+		done < "$SP_BLACKLIST"
+	fi
+}
+
+# O pacote está na blacklist do slackpkg? Vale a entrada que casa com o
+# NOME inteiro do pacote (nome exato ou expressão regular). Entradas por
+# tag, como "[0-9]+_SBo" (usada para o slackpkg não mexer nos pacotes do
+# SBo), não casam com nome nenhum e por isso não bloqueiam o slackdep.
+is_held() {
+	local pat
+	for pat in "${BL_PATTERNS[@]}"; do
+		[[ $1 =~ ^($pat)$ ]] && return 0
+	done
+	return 1
+}
+
 load_config() {
 	local f
+	load_slackpkg_conf
 	for f in "$CONF/slackdep.conf" "$SELFDIR/slackdep.conf"; do
 		if [ -r "$f" ]; then
 			. "$f"
@@ -119,7 +185,7 @@ load_config() {
 	: "${WORKDIR:=/var/lib/slackdep}" "${LOGDIR:=$WORKDIR/logs}"
 	: "${CACHEDIR:=/var/cache/slackdep}" "${OUTPUT:=$CACHEDIR/packages}"
 	: "${BUILDROOT:=/tmp/slackdep}" "${JOBS:=1}" "${TREE:=ask}"
-	: "${SLACKPKG_PKGLIST:=/var/lib/slackpkg/pkglist}"
+	: "${SLACKPKG_PKGLIST:=${SP_WORKDIR:-/var/lib/slackpkg}/pkglist}"
 	: "${SLACKPKGPLUS_CONF:=/etc/slackpkg/slackpkgplus.conf}"
 	: "${REBUILD_RDEPS:=ask}" "${FETCH_DEPS:=on}" "${SELFCHECK:=on}"
 }
@@ -175,6 +241,7 @@ Comandos:
   mark dep|explicit p... marca como instalado por dependência ou explícito
   clean-cache            apaga fontes, pacotes e diretórios de build em cache
   version                versão instalada e se há versão nova do slackdep
+  config                 configurações em uso e o que foi lido do slackpkg
   help                   ajuda completa
 EOF
 }
@@ -236,8 +303,11 @@ choose_tree() {
 	mapfile -t trees < <(tree_names)
 	[ ${#trees[@]} -gt 0 ] || die "Nenhuma árvore definida em SBOREPO ($CONFFILE)."
 
-	# Sugestão: -current se o sistema for -current, senão a versão estável
-	if grep -q '+' /etc/slackware-version 2>/dev/null && [ -n "${SBOREPO[current]}" ]; then
+	# Sugestão: a versão do Slackware que o mirror do slackpkg aponta; sem
+	# isso, -current se o sistema for -current, senão a versão estável
+	if [ -n "$SP_SLACKVER" ] && [ -n "${SBOREPO[$SP_SLACKVER]}" ]; then
+		def=$SP_SLACKVER
+	elif grep -q '+' /etc/slackware-version 2>/dev/null && [ -n "${SBOREPO[current]}" ]; then
 		def=current
 	else
 		def=$(sed -n 's/^Slackware \([0-9.]*\).*/\1/p' /etc/slackware-version 2>/dev/null)
@@ -593,7 +663,7 @@ fetch_depfiles() {
 		keep[$full]=1
 		[ -e "$dir/$full.dep" ] || [ -e "$dir/$full.nodep" ] && continue
 		path=${path#./SLACKPKGPLUS_$repo}
-		wget -q --timeout=10 --tries=1 -O "$dir/$full.dep.part" "${mirror[$repo]}$path/$full.dep" 2>/dev/null
+		wget -q --timeout=10 --tries=1 "${WGET_OPTS[@]}" -O "$dir/$full.dep.part" "${mirror[$repo]}$path/$full.dep" 2>/dev/null
 		rc=$?
 		if [ "$rc" = 0 ] && [ -s "$dir/$full.dep.part" ] && ! grep -qi '<html' "$dir/$full.dep.part"; then
 			mv "$dir/$full.dep.part" "$dir/$full.dep"
@@ -865,6 +935,7 @@ offer_rebuild_rdeps() {
 		case "${ACTION[$p]}" in build|upgrade|reinstall|rebuild) continue ;; esac
 		pkg_split "${INST[$p]}"
 		is_managed "$p" || continue
+		is_held "$p" && continue
 		why=""
 		for d in ${I_REQ[$p]}; do
 			for n in "${changed[@]}"; do
@@ -995,7 +1066,7 @@ prepare_build() {
 			rm -f "$cache"
 			local wopts=(-nv)
 			[ -t 1 ] && wopts=(-q --show-progress)
-			if ! wget "${wopts[@]}" --tries=3 --timeout=30 -O "$cache.part" "$url"; then
+			if ! wget "${wopts[@]}" --tries=3 --timeout=30 "${WGET_OPTS[@]}" -O "$cache.part" "$url"; then
 				rm -f "$cache.part"
 				warn "Falha ao baixar $url"
 				if [ -n "${I_SRC[$n]}" ]; then
@@ -1321,6 +1392,10 @@ cmd_install() {
 			EXIT_CODE=20
 			continue
 		fi
+		if is_held "$n"; then
+			warn "'$n' está na blacklist do slackpkg ($SP_BLACKLIST): ignorado."
+			continue
+		fi
 		targets+=("$n")
 	done
 	resolve_targets "${targets[@]}"
@@ -1349,14 +1424,14 @@ cmd_install() {
 # Pacotes _SBo desatualizados (OUTDATED) e fora da árvore (NOTINTREE)
 collect_outdated() {
 	local n
-	OUTDATED=(); NOTINTREE=(); AHEAD=()
+	OUTDATED=(); NOTINTREE=(); AHEAD=(); HELD=()
 	for n in $(printf '%s\n' "${!INST[@]}" | sort); do
 		pkg_split "${INST[$n]}"
 		is_managed "$n" || continue
 		if [ -z "${I_VER[$n]}" ]; then
 			NOTINTREE+=("$n")
 		elif is_outdated "$n"; then
-			OUTDATED+=("$n")
+			if is_held "$n"; then HELD+=("$n"); else OUTDATED+=("$n"); fi
 		elif is_ahead "$n"; then
 			AHEAD+=("$n")
 		fi
@@ -1377,6 +1452,14 @@ cmd_check_updates() {
 			printf '  %-30s %s-%s -> %s%s-%s%s\n' "$n" "$P_VER" "$P_BUILD" "$c_red" "${I_VER[$n]}" "${I_BLD[$n]}" "$c_off"
 		done
 		EXIT_CODE=100
+	fi
+	if [ ${#HELD[@]} -gt 0 ]; then
+		echo
+		echo "Retidos pela blacklist do slackpkg ($SP_BLACKLIST):"
+		for n in "${HELD[@]}"; do
+			pkg_split "${INST[$n]}"
+			printf '  %-30s %s-%s  (disponível: %s-%s)\n' "$n" "$P_VER" "$P_BUILD" "${I_VER[$n]}" "${I_BLD[$n]}"
+		done
 	fi
 	if [ ${#AHEAD[@]} -gt 0 ]; then
 		echo
@@ -1796,18 +1879,49 @@ self_latest() {
 				timeout 10 git ls-remote --tags --refs "$u" 2>/dev/null |
 				sed -n 's#.*refs/tags/v\{0,1\}\([0-9][0-9A-Za-z.]*\)$#\1#p' | sort -V | tail -n1 ;;
 		http://*|https://*|ftp://*)
-			wget -q --timeout=5 --tries=1 -O - "$u" 2>/dev/null |
+			wget -q --timeout=5 --tries=1 "${WGET_OPTS[@]}" -O - "$u" 2>/dev/null |
 				sed -n 's/^VERSION=\([0-9][0-9A-Za-z.]*\)$/\1/p' | head -n1 ;;
 		*)
 			[ -r "$u" ] && sed -n 's/^VERSION=\([0-9][0-9A-Za-z.]*\)$/\1/p' "$u" | head -n1 ;;
 	esac
 }
 
-# self_check [quiet] — com "quiet" só fala quando há versão nova
+# O slackdep publicado como pacote em algum repositório do slackpkg/slackpkg+
+# (pkglist gerado pelo "slackpkg update"): SELF_PKG_VER / SELF_PKG_REPO com a
+# maior versão encontrada. Não usa a rede.
+self_pkglist() {
+	local repo n ver rest
+	SELF_PKG_VER="" SELF_PKG_REPO=""
+	[ -r "$SLACKPKG_PKGLIST" ] || return 1
+	while read -r repo n ver rest; do
+		[ "$n" = slackdep ] || continue
+		if [ -z "$SELF_PKG_VER" ] || ver_gt "$ver" "$SELF_PKG_VER"; then
+			SELF_PKG_VER=$ver
+			SELF_PKG_REPO=${repo#SLACKPKGPLUS_}
+		fi
+	done < "$SLACKPKG_PKGLIST"
+	[ -n "$SELF_PKG_VER" ]
+}
+
+# self_check [quiet] — com "quiet" só fala quando há versão nova.
+# Ordem: 1) repositórios do slackpkg (pkglist), 2) SELF_URL.
 self_check() {
 	local latest quiet=$1
-	if [ "$SELFCHECK" != on ] || [ -z "$SELF_URL" ]; then
-		[ -n "$quiet" ] || echo "Checagem de nova versão desativada (SELFCHECK/SELF_URL em $CONFFILE)."
+	if [ "$SELFCHECK" != on ]; then
+		[ -n "$quiet" ] || echo "Checagem de nova versão desativada (SELFCHECK em $CONFFILE)."
+		return 0
+	fi
+	if self_pkglist; then
+		if ver_gt "$SELF_PKG_VER" "$VERSION"; then
+			[ -n "$quiet" ] && echo
+			echo "${c_yel}Nova versão do slackdep no repositório $SELF_PKG_REPO do slackpkg:${c_off} $SELF_PKG_VER (instalada: $VERSION)"
+			echo "  Para atualizar: slackpkg upgrade slackdep"
+			return 0
+		fi
+		[ -n "$quiet" ] || echo "Repositório $SELF_PKG_REPO do slackpkg: slackdep $SELF_PKG_VER."
+	fi
+	if [ -z "$SELF_URL" ]; then
+		[ -n "$quiet" ] || [ -n "$SELF_PKG_VER" ] || echo "Sem SELF_URL em $CONFFILE e sem pacote slackdep nos repositórios do slackpkg."
 		return 0
 	fi
 	latest=$(self_latest)
@@ -1826,6 +1940,39 @@ self_check() {
 			echo "O slackdep está na versão mais recente."
 		fi
 	fi
+}
+
+# Mostra as configurações em uso e o que veio do slackpkg
+cmd_config() {
+	local t repo url n=0
+	echo "${c_bld}slackdep${c_off}"
+	printf '  %-22s %s\n' "configuração" "$CONFFILE" "WORKDIR" "$WORKDIR" \
+		"BATCH" "$BATCH" "DEFAULT_ANSWER" "$DEFAULT_ANSWER" "CHECKMD5" "$CHECKMD5" \
+		"USE_BINARY" "$USE_BINARY" "REBUILD_RDEPS" "$REBUILD_RDEPS" \
+		"LOCALREPO" "${LOCALREPO:-(não definido)}" "SELF_URL" "${SELF_URL:-(não definido)}"
+	echo
+	echo "${c_bld}slackpkg${c_off} ($SP_CONFDIR)"
+	if [ "${USE_SLACKPKG_CONF:-on}" != on ]; then
+		echo "  leitura desligada (USE_SLACKPKG_CONF=off)"
+		return
+	fi
+	printf '  %-22s %s\n' "mirror" "${SP_MIRROR:-(nenhum)}" \
+		"versão do Slackware" "${SP_SLACKVER:-(não identificada no mirror)}"
+	TREE=auto
+	choose_tree 2>/dev/null
+	printf '  %-22s %s\n' "árvore SBo sugerida" "$TREE" \
+		"WGETFLAGS" "${SP_WGETFLAGS:-(vazio)}" "lista de pacotes" "$SLACKPKG_PKGLIST" \
+		"BATCH / DEFAULT_ANSWER" "${SP_BATCH:-?} / ${SP_DEFAULT_ANSWER:-?}" "CHECKMD5" "${SP_CHECKMD5:-?}"
+	printf '  %-22s %s' "blacklist" "${SP_BLACKLIST:-(não encontrada)}"
+	[ ${#BL_PATTERNS[@]} -gt 0 ] && printf '  (%d entrada(s): %s)' ${#BL_PATTERNS[@]} "${BL_PATTERNS[*]}"
+	echo
+	echo
+	echo "${c_bld}slackpkg+${c_off} ($SLACKPKGPLUS_CONF)"
+	while read -r repo url; do
+		printf '  %-22s %s\n' "$repo" "$url"
+		n=$((n + 1))
+	done < <(plus_mirrors | sort)
+	[ "$n" -gt 0 ] || echo "  nenhum repositório (MIRRORPLUS)"
 }
 
 cmd_version() {
