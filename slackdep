@@ -3,8 +3,10 @@
 # slackdep - gerenciador de dependências para SlackBuilds (SlackBuilds.org)
 #
 # Inspirado no slackpkg / slackpkg+: lê as árvores do SBo (Ponce/-current e
-# oficial 15.0), resolve o REQUIRES dos .info, compila na ordem certa,
-# instala/remove e acompanha o que foi instalado como dependência.
+# oficial 15.0) e um repositório local, resolve o REQUIRES dos .info,
+# compila na ordem certa, instala/remove e acompanha o que foi instalado
+# como dependência. Segue as configurações do slackpkg (/etc/slackpkg).
+# Documentação: README.md e CHANGELOG.md; ajuda: slackdep help
 #
 # Copyright (C) 2026 Antonio Henrique
 #

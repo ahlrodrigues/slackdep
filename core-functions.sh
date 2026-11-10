@@ -2,11 +2,16 @@
 #
 # Organização (mesma ideia do core-functions.sh do slackpkg):
 #   1. Utilitários, configuração e setup
-#   2. Árvores do SBo e índice
-#   3. Estado do sistema (instalados, binários do slackpkg, registro)
-#   4. Resolução de dependências
+#        (inclui a leitura de /etc/slackpkg: mirror, blacklist, WGETFLAGS)
+#   2. Árvores do SBo, índice e repositório local (LOCALREPO)
+#   3. Estado do sistema (instalados, binários do slackpkg, registro,
+#        arquivos .dep, aliases e opções de compilação)
+#   4. Resolução de dependências (plano, dependentes a recompilar)
 #   5. Download, compilação e instalação
-#   6. Comandos
+#   6. Comandos, em blocos: consulta e instalação; depcheck/depfix;
+#        check-libs; histórico e undo; clean-cache; assinatura GPG;
+#        templates; resume; ChangeLog; check-upstream/bump; versão
+#   7. Integração com o slackpkg (roteamento usado pelo plugin)
 
 # Árvores (preenchidas pelo slackdep.conf)
 declare -A SBOREPO SBOBRANCH SBOGPG

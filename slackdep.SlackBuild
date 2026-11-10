@@ -35,7 +35,7 @@ install -Dm644 "$CWD/buildopts"         "$PKG/etc/slackdep/buildopts.new"
 mkdir -p "$PKG/var/lib/slackdep" "$PKG/var/cache/slackdep"
 
 mkdir -p "$PKG/usr/doc/$PRGNAM-$VERSION"
-cp -a "$CWD/README.md" "$CWD/LICENSE" "$PKG/usr/doc/$PRGNAM-$VERSION"
+cp -a "$CWD/README.md" "$CWD/CHANGELOG.md" "$CWD/LICENSE" "$PKG/usr/doc/$PRGNAM-$VERSION"
 cat "$CWD/$PRGNAM.SlackBuild" > "$PKG/usr/doc/$PRGNAM-$VERSION/$PRGNAM.SlackBuild"
 
 mkdir -p "$PKG/install"

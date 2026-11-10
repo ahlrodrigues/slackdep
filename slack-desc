@@ -8,12 +8,12 @@
         |-----handy-ruler------------------------------------------------------|
 slackdep: slackdep (gerenciador de dependências para SlackBuilds)
 slackdep:
-slackdep: Lê as árvores do SlackBuilds.org (Ponce/-current e oficial 15.0),
-slackdep: resolve o REQUIRES dos .info, compila na ordem certa, instala e
-slackdep: remove pacotes, acompanhando o que entrou como dependência.
-slackdep: Integra-se ao slackpkg por plugin: "slackpkg install pacote"
-slackdep: passa a atender também SlackBuilds, e dependências disponíveis
-slackdep: em repositórios binários são instaladas pelo próprio slackpkg.
+slackdep: Lê as árvores do SlackBuilds.org (Ponce/-current e oficial 15.0)
+slackdep: e um repositório local, resolve o REQUIRES dos .info, compila na
+slackdep: ordem certa, instala e remove, acompanhando as dependências.
+slackdep: Integra-se ao slackpkg por plugin e segue as configurações dele
+slackdep: (mirror, blacklist, templates). Também lê arquivos .dep, confere
+slackdep: a versão upstream, bibliotecas ausentes, simula (--dry-run),
+slackdep: retoma planos interrompidos e desfaz a última transação.
 slackdep:
-slackdep:
-slackdep:
+slackdep: https://gitcafe.dev.br/ahlrodrigues/slackdep

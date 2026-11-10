@@ -8,6 +8,20 @@ Ele lê as árvores do [SlackBuilds.org](https://slackbuilds.org), resolve o
 remove. Também registra o que entrou só como dependência, para poder limpar
 órfãos depois.
 
+Além disso, na versão 0.3.0:
+
+- segue as **configurações do slackpkg** (mirror, blacklist, `WGETFLAGS`,
+  `CHECKMD5`, `CHECKGPG`, templates);
+- aceita um **repositório local** de SlackBuilds, com prioridade sobre o SBo;
+- lê os **arquivos `.dep`** de pacotes binários (`depcheck`, `depfix`);
+- compara com a **versão upstream** e atualiza SlackBuilds locais (`bump`);
+- **simula** qualquer operação sem root (`--dry-run`), **retoma** planos
+  interrompidos (`resume`) e **desfaz** a última transação (`undo`);
+- aponta **bibliotecas ausentes** depois de atualizações do sistema
+  (`check-libs`) e oferece recompilar quem depende do que mudou.
+
+O histórico de mudanças está em [CHANGELOG.md](CHANGELOG.md).
+
 Funciona **pelos próprios comandos do slackpkg**, como o slackpkg+ faz com
 repositórios de terceiros. No exemplo abaixo, o pacote é o
 [QGIS](https://qgis.org), um programa livre de geoprocessamento (mapas e dados
@@ -30,6 +44,34 @@ Prosseguir com 29 ação(ões)? (S/n)
 
 ---
 
+## Sumário
+
+- [Por que existe](#por-que-existe)
+- [Instalação](#instalação)
+- [Primeiros passos](#primeiros-passos)
+- [Uso pelo slackpkg](#uso-pelo-slackpkg)
+- [Templates do slackpkg](#templates-do-slackpkg)
+- [Configurações do slackpkg](#configurações-do-slackpkg)
+- [Comando slackdep](#comando-slackdep)
+- [Árvores: -current e 15.0](#árvores--current-e-150)
+- [Assinatura GPG da árvore](#assinatura-gpg-da-árvore)
+- [Como a resolução funciona](#como-a-resolução-funciona)
+- [Opções de compilação por pacote](#opções-de-compilação-por-pacote)
+- [Retomar um plano interrompido](#retomar-um-plano-interrompido)
+- [Remoção e órfãos](#remoção-e-órfãos)
+- [Histórico e undo](#histórico-e-undo)
+- [Limpeza do cache](#limpeza-do-cache)
+- [Versão upstream e bump](#versão-upstream-e-bump)
+- [Arquivos .dep](#arquivos-dep)
+- [Bibliotecas ausentes (check-libs)](#bibliotecas-ausentes-check-libs)
+- [Versão do próprio slackdep](#versão-do-próprio-slackdep)
+- [Arquivos](#arquivos)
+- [Estrutura do código](#estrutura-do-código)
+- [Limitações conhecidas](#limitações-conhecidas)
+- [Licença](#licença)
+
+---
+
 ## Por que existe
 
 | Ferramenta  | Repositórios binários | Conhece o SBo | Resolve dependências |
@@ -49,9 +91,92 @@ O projeto tem duas partes:
 - **plugin do slackpkg** (`/usr/libexec/slackpkg/functions.d/00slackdep.sh`):
   faz `slackpkg install/remove/upgrade/search/...` atenderem também o SBo;
 - **comando `slackdep`**: faz o trabalho de fato e oferece o que o slackpkg
-  não tem (`deps`, `rdeps`, `orphans`, `trees`, `mark`). O slackpkg valida o
+  não tem (`deps`, `rdeps`, `orphans`, `trees`, `mark`, `depcheck`,
+  `check-libs`, `check-upstream`, `bump`, `resume`, `history`, `undo`,
+  `config`). O slackpkg valida o
   comando antes de carregar os plugins, então nenhum plugin consegue criar
   comandos novos; o slackpkg+ tem a mesma limitação.
+
+---
+
+## Instalação
+
+### Como pacote (recomendado)
+
+```bash
+git clone ssh://git@gitcafe.dev.br:2222/ahlrodrigues/slackdep.git
+cd slackdep
+sudo sh slackdep.SlackBuild             # gera /tmp/slackdep-<versão>-noarch-1_ahlr.txz
+sudo installpkg /tmp/slackdep-*-noarch-1_ahlr.txz
+```
+
+Para atualizar uma versão já instalada:
+
+```bash
+git pull
+sudo sh slackdep.SlackBuild
+sudo upgradepkg /tmp/slackdep-*-noarch-1_ahlr.txz
+```
+
+Os arquivos de configuração (`slackdep.conf`, `aliases`, `upstream` e
+`buildopts`) entram como `.new` e são tratados pelo `doinst.sh` (o mesmo
+esquema de `slackpkg new-config`). Se você alterou algum deles em
+`/etc/slackdep`, a versão nova fica ao lado como `.new`, para você comparar.
+
+> **Vindo da 0.2.0:** o `slackdep.conf` ganhou variáveis (`LOCALREPO`,
+> `DEPDIRS`, `REBUILD_RDEPS`, `CHECKGPG`, `SBOGPG`, `SELF_URL`, `CHANGELOG`).
+> Sem elas o slackdep usa os padrões, mas vale comparar com o `.conf.new`.
+
+### Direto do repositório (desenvolvimento)
+
+O script detecta quando roda de dentro do diretório do projeto e usa as funções
+e a configuração locais:
+
+```bash
+sudo ./slackdep update
+```
+
+Para testar o plugin sem gerar o pacote, instale só ele e aponte para o
+script do projeto:
+
+```bash
+sudo install -m755 00slackdep.sh /usr/libexec/slackpkg/functions.d/
+sudo env SLACKDEP_BIN=$PWD/slackdep slackpkg install termcolor
+```
+
+---
+
+## Primeiros passos
+
+```bash
+slackdep config                    # o que foi lido do slackpkg e está em uso
+slackdep trees                     # árvores configuradas e situação
+sudo slackdep update               # pergunta qual árvore e baixa
+sudo slackdep update all           # baixa/atualiza todas
+slackpkg search rclone             # resultados do slackpkg + do SBo
+slackpkg info termcolor            # .info, dependências e README
+slackdep deps qgis                 # árvore de dependências + ordem (só consulta)
+slackpkg check-updates             # inclui SlackBuilds desatualizados
+slackdep --dry-run install qgis    # mostra o plano sem root e sem alterar nada
+```
+
+A primeira atualização faz um clone raso (`--depth 1`) da árvore, com cerca de
+300 MB em disco. Atualizações seguintes baixam só a diferença.
+
+### Teste rápido
+
+Para conferir o ciclo completo (compilar, instalar, registrar e remover) com
+algo pequeno, use o `termcolor`, um módulo Python de poucos KB. A única
+dependência dele (`python-hatch-vcs`) já vem no Slackware -current:
+
+```bash
+slackdep deps termcolor            # deve mostrar a dependência como [instalado]
+sudo slackpkg install termcolor    # compila e instala
+slackpkg info termcolor            # Situação: [instalado] (slackdep: explicit)
+sudo slackpkg remove termcolor     # remove e limpa o registro
+```
+
+O log da compilação fica em `/var/lib/slackdep/logs/termcolor.log`.
 
 ---
 
@@ -67,13 +192,16 @@ Com o pacote instalado, os comandos de sempre passam a enxergar o SBo:
 | `slackpkg install sbo:rclone` | força o SBo mesmo havendo binário em algum repositório |
 | `slackpkg reinstall rclone` | recompila um pacote do SBo |
 | `slackpkg upgrade rclone` | atualiza um pacote do SBo |
-| `slackpkg upgrade-all` | binários primeiro, depois os SlackBuilds desatualizados |
+| `slackpkg upgrade-all` | binários primeiro; se algum foi atualizado, confere bibliotecas ausentes (`check-libs`); depois os SlackBuilds desatualizados |
 | `slackpkg remove termcolor` | avisa dependentes e oferece remover órfãos |
 | `slackpkg search rclone` | resultados do slackpkg + seção "SlackBuilds encontrados" |
 | `slackpkg info termcolor` | para pacote só do SBo: `.info`, dependências e README |
 | `slackpkg download termcolor` | prepara SlackBuild + fontes em `/tmp/slackdep/termcolor` |
 | `slackpkg update` | atualiza também as árvores do SBo já baixadas |
-| `slackpkg check-updates` | inclui os SlackBuilds desatualizados (sai com 100) |
+| `slackpkg check-updates` | inclui os SlackBuilds desatualizados (sai com 100), com as entradas do ChangeLog, e avisa de versão nova do slackdep |
+| `slackpkg generate-template nome` | inclui os SlackBuilds instalados no template |
+| `slackpkg install-template nome` | depois dos binários, instala os SlackBuilds do template |
+| `slackpkg remove-template nome` | depois dos binários, remove os SlackBuilds do template |
 
 ### Quem atende cada argumento
 
@@ -100,8 +228,9 @@ binário, que é a prioridade normal do slackpkg; use `sbo:nome` para inverter.
   e slackdep têm funções e variáveis com o mesmo nome (`cleanup`, `WORKDIR`,
   `CONF`) e não podem dividir o mesmo shell. O plugin ainda remove essas
   variáveis do ambiente antes de chamar o slackdep.
-- `search`, `update`, `check-updates` e `upgrade-all` são encerrados pelo
-  próprio slackpkg/slackpkg+. A parte do SBo entra no final, por `trap EXIT`.
+- `search`, `update`, `check-updates`, `upgrade-all` e os três comandos
+  `*-template` são encerrados pelo próprio slackpkg/slackpkg+. A parte do SBo
+  entra no final, por `trap EXIT`.
   O Ctrl+C não dispara essa parte, e recusar a lista de binários no
   `upgrade-all` cancela também a parte do SBo.
 - Quando o slackdep instala dependências binárias, ele chama o slackpkg com
@@ -118,136 +247,55 @@ chmod -x /usr/libexec/slackpkg/functions.d/00slackdep.sh
 > **clean-system:** pacotes `_SBo` não existem em nenhum repositório binário,
 > então o `slackpkg clean-system` os oferece para remoção, como sempre fez.
 > Para protegê-los, descomente `[0-9]+_SBo` em `/etc/slackpkg/blacklist`.
+> Essa entrada não atrapalha o slackdep: ele só respeita entradas da
+> blacklist que casam com o **nome** de um pacote (veja "Configurações do
+> slackpkg").
 
 ---
 
-## Instalação
+## Templates do slackpkg
 
-### Como pacote (recomendado)
+O `slackpkg generate-template` só grava no template os pacotes que constam
+na lista de pacotes do slackpkg; os SlackBuilds ficam de fora. Com o plugin:
 
-```bash
-git clone ssh://git@gitcafe.dev.br:2222/ahlrodrigues/slackdep.git
-cd slackdep
-sudo sh slackdep.SlackBuild             # gera /tmp/slackdep-<versão>-noarch-1_ahlr.txz
-sudo installpkg /tmp/slackdep-*-noarch-1_ahlr.txz
-```
+| Comando do slackpkg | O que o slackdep acrescenta |
+|---|---|
+| `slackpkg generate-template nome` | ao final, inclui no mesmo arquivo os SlackBuilds instalados (SBo e repositório local) que não são dependência |
+| `slackpkg install-template nome` | depois dos binários, compila e instala os SlackBuilds do template, com as dependências |
+| `slackpkg remove-template nome` | depois dos binários, remove os SlackBuilds do template (com os avisos e órfãos do `remove`) |
 
-Para atualizar uma versão já instalada:
-
-```bash
-git pull
-sudo sh slackdep.SlackBuild
-sudo upgradepkg /tmp/slackdep-*-noarch-1_ahlr.txz
-```
-
-Os arquivos de configuração entram como `.new` e são tratados pelo `doinst.sh`
-(o mesmo esquema de `slackpkg new-config`). Se você alterou o seu
-`/etc/slackdep/slackdep.conf` ou o `aliases`, a versão nova fica ao lado como
-`.new`, para você comparar.
-
-### Direto do repositório (desenvolvimento)
-
-O script detecta quando roda de dentro do diretório do projeto e usa as funções
-e a configuração locais:
-
-```bash
-sudo ./slackdep update
-```
-
-Para testar o plugin sem gerar o pacote, instale só ele e aponte para o
-script do projeto:
-
-```bash
-sudo install -m755 00slackdep.sh /usr/libexec/slackpkg/functions.d/
-sudo env SLACKDEP_BIN=$PWD/slackdep slackpkg install termcolor
-```
+Os nomes ficam no próprio `/etc/slackpkg/templates/nome.template`, abaixo de
+uma linha `# slackdep:`; o slackpkg ignora o que não conhece. `#include` é
+seguido. Pacotes registrados como dependência não entram: são resolvidos na
+instalação. Os mesmos comandos existem direto no `slackdep`.
 
 ---
 
-## Primeiros passos
+## Configurações do slackpkg
 
-```bash
-slackdep trees                     # árvores configuradas e situação
-sudo slackdep update               # pergunta qual árvore e baixa
-sudo slackdep update all           # baixa/atualiza todas
-slackpkg search rclone             # resultados do slackpkg + do SBo
-slackpkg info termcolor            # .info, dependências e README
-slackdep deps qgis                 # árvore de dependências + ordem (só consulta)
-slackpkg check-updates             # inclui SlackBuilds desatualizados
-```
+O slackdep lê as configurações do slackpkg (`/etc/slackpkg`) a cada execução
+e segue o mesmo ambiente. `slackdep config` mostra o que foi lido.
 
-A primeira atualização faz um clone raso (`--depth 1`) da árvore, com cerca de
-300 MB em disco. Atualizações seguintes baixam só a diferença.
+| De onde | O que o slackdep usa |
+|---|---|
+| `mirrors` | versão do Slackware do mirror ativo (`slackware64-current`, `slackware64-15.0`...): é a árvore do SBo sugerida em `TREE=ask` e usada em `TREE=auto` |
+| `slackpkg.conf` | `WGETFLAGS` (em todos os downloads), `CHECKMD5`, `CHECKGPG`, `BATCH`, `DEFAULT_ANSWER` e `WORKDIR` (lista de pacotes) como padrão, enquanto não definidos no `slackdep.conf` |
+| `blacklist` | pacote cujo **nome** casa com uma entrada não é instalado, atualizado nem recompilado; aparece em `check-updates` como "retido" |
+| `slackpkgplus.conf` | repositórios (`MIRRORPLUS`) para os binários e para os arquivos `.dep` |
+| lista de pacotes (`pkglist`) | binários disponíveis e a **versão do próprio slackdep**, se ele estiver publicado em algum repositório |
 
-### Teste rápido
+Entradas da blacklist por tag, como `[0-9]+_SBo` (usada para o slackpkg não
+mexer nos pacotes do SBo), não casam com nome nenhum e não bloqueiam o
+slackdep. Para reter um pacote: acrescente o nome dele em
+`/etc/slackpkg/blacklist`.
 
-Para conferir o ciclo completo (compilar, instalar, registrar e remover) com
-algo pequeno, use o `termcolor`, um módulo Python de poucos KB. A única
-dependência dele (`python-hatch-vcs`) já vem no Slackware -current:
+A checagem de versão do slackdep olha primeiro os repositórios do slackpkg
+(sem usar a rede): se houver um pacote `slackdep` mais novo, o aviso indica
+`slackpkg upgrade slackdep`. Depois, consulta `SELF_URL`.
 
-```bash
-slackdep deps termcolor            # deve mostrar a dependência como [instalado]
-sudo slackpkg install termcolor    # compila e instala
-slackpkg info termcolor            # Situação: [instalado] (slackdep: explicit)
-sudo slackpkg remove termcolor     # remove e limpa o registro
-```
-
-O log da compilação fica em `/var/lib/slackdep/logs/termcolor.log`.
-
----
-
-## Árvores: -current e 15.0
-
-Duas árvores vêm configuradas em `/etc/slackdep/slackdep.conf`:
-
-| Árvore    | Origem                                       | Para quem          |
-|-----------|----------------------------------------------|--------------------|
-| `current` | github.com/Ponce/slackbuilds, ramo `current` | Slackware -current |
-| `15.0`    | github.com/SlackBuildsOrg/slackbuilds, `15.0`| Slackware 15.0     |
-
-A escolha é feita **no momento do uso**:
-
-- `TREE=ask` (padrão): pergunta a cada ação (instalar, atualizar, remover) e
-  sugere a árvore que combina com `/etc/slackware-version`.
-- `TREE=auto`: usa a sugestão sem perguntar. As consultas feitas pelo
-  slackpkg (`search`, `info`, `check-updates`) sempre usam `auto`.
-- Pelo slackpkg, `current:pacote` ou `15.0:pacote`; no `slackdep`,
-  `-tree=current` ou `-tree=15.0`.
-- Variável de ambiente, nos dois casos: `TREE=15.0 slackpkg install pacote`.
-- `TREE=current` no `.conf`: fixa uma padrão.
-
-No modo `-batch=on` ou sem terminal, usa a sugestão automática e avisa.
-
-Para acrescentar outra árvore (um fork seu, por exemplo):
-
-```bash
-SBOREPO['meu']=https://exemplo.org/meus-slackbuilds.git
-SBOBRANCH['meu']=main
-```
-
-### Repositório local
-
-`LOCALREPO` aponta para um ou mais diretórios (separados por `:`) com
-SlackBuilds próprios, no formato `nome/nome.SlackBuild` (ou
-`categoria/nome/nome.SlackBuild`):
-
-```bash
-LOCALREPO=/home/usuario/.slackbuilds
-```
-
-- Tem **prioridade** sobre a árvore do SBo: um SlackBuild local substitui o de
-  mesmo nome da árvore, em qualquer árvore escolhida.
-- É lido a cada execução; não depende de `slackdep update`.
-- A versão vem do próprio SlackBuild (`VERSION=${VERSION:-x}`), que é o que de
-  fato compila. O `.info` é opcional e fornece `REQUIRES`, `DOWNLOAD` e
-  `MD5SUM`. SlackBuild que só descobre a versão ao compilar (lendo um `.deb`,
-  por exemplo) aparece com versão `?` e nunca é dado como desatualizado.
-- Fontes que já estão ao lado do SlackBuild são usados direto; o diretório é
-  espelhado com links simbólicos, sem copiar arquivos grandes.
-- A tag do SlackBuild local é respeitada (não é forçada para `_SBo`), e o
-  pacote instalado é tratado como gerenciado mesmo com outra tag.
-- Aparece em `trees`, `search` e `info` marcado como `(local)`, e os nomes
-  locais também são atendidos pelos comandos do slackpkg.
+O `slackpkg.conf` é lido em subshell, sem alterar nada do slackpkg.
+`USE_SLACKPKG_CONF=off` no ambiente desliga a leitura e
+`SLACKPKG_CONFDIR` aponta para outro diretório.
 
 ---
 
@@ -325,6 +373,79 @@ slackdep -dry_run=on upgrade-all
 
 ---
 
+## Árvores: -current e 15.0
+
+Duas árvores vêm configuradas em `/etc/slackdep/slackdep.conf`:
+
+| Árvore    | Origem                                       | Para quem          |
+|-----------|----------------------------------------------|--------------------|
+| `current` | github.com/Ponce/slackbuilds, ramo `current` | Slackware -current |
+| `15.0`    | github.com/SlackBuildsOrg/slackbuilds, `15.0`| Slackware 15.0     |
+
+A escolha é feita **no momento do uso**:
+
+- `TREE=ask` (padrão): pergunta a cada ação (instalar, atualizar, remover) e
+  sugere a árvore que combina com `/etc/slackware-version`.
+- `TREE=auto`: usa a sugestão sem perguntar. As consultas feitas pelo
+  slackpkg (`search`, `info`, `check-updates`) sempre usam `auto`.
+- Pelo slackpkg, `current:pacote` ou `15.0:pacote`; no `slackdep`,
+  `-tree=current` ou `-tree=15.0`.
+- Variável de ambiente, nos dois casos: `TREE=15.0 slackpkg install pacote`.
+- `TREE=current` no `.conf`: fixa uma padrão.
+
+No modo `-batch=on` ou sem terminal, usa a sugestão automática e avisa.
+
+Para acrescentar outra árvore (um fork seu, por exemplo):
+
+```bash
+SBOREPO['meu']=https://exemplo.org/meus-slackbuilds.git
+SBOBRANCH['meu']=main
+```
+
+### Repositório local
+
+`LOCALREPO` aponta para um ou mais diretórios (separados por `:`) com
+SlackBuilds próprios, no formato `nome/nome.SlackBuild` (ou
+`categoria/nome/nome.SlackBuild`):
+
+```bash
+LOCALREPO=/home/usuario/.slackbuilds
+```
+
+- Tem **prioridade** sobre a árvore do SBo: um SlackBuild local substitui o de
+  mesmo nome da árvore, em qualquer árvore escolhida.
+- É lido a cada execução; não depende de `slackdep update`.
+- A versão vem do próprio SlackBuild (`VERSION=${VERSION:-x}`), que é o que de
+  fato compila. O `.info` é opcional e fornece `REQUIRES`, `DOWNLOAD` e
+  `MD5SUM`. SlackBuild que só descobre a versão ao compilar (lendo um `.deb`,
+  por exemplo) aparece com versão `?` e nunca é dado como desatualizado.
+- Fontes que já estão ao lado do SlackBuild são usados direto; o diretório é
+  espelhado com links simbólicos, sem copiar arquivos grandes.
+- A tag do SlackBuild local é respeitada (não é forçada para `_SBo`), e o
+  pacote instalado é tratado como gerenciado mesmo com outra tag.
+- Aparece em `trees`, `search` e `info` marcado como `(local)`, e os nomes
+  locais também são atendidos pelos comandos do slackpkg.
+
+---
+
+## Assinatura GPG da árvore
+
+Com `CHECKGPG=on` (padrão: o `CHECKGPG` do `slackpkg.conf`), as árvores
+marcadas em `SBOGPG` só são atualizadas se o commit baixado tiver assinatura
+GPG válida, de uma chave presente no chaveiro do root. A conferência é feita
+antes de a árvore local mudar; se falhar, a árvore fica como estava.
+
+```bash
+SBOGPG['15.0']=on      # árvore oficial: commits assinados
+```
+
+A árvore do Ponce (`current`) **não é assinada**, por isso não vem marcada.
+Na primeira vez, importe a chave indicada na mensagem
+(`gpg --recv-keys CHAVE`). Os códigos-fonte continuam conferidos por MD5,
+que é o que o `.info` oferece.
+
+---
+
 ## Como a resolução funciona
 
 1. O índice (`/var/lib/slackdep/index/<árvore>`) traz, para cada SlackBuild:
@@ -389,46 +510,6 @@ biblioteca nova pode mudar de soname). Eles entram no plano como
 `REBUILD_RDEPS=ask` (padrão, resposta padrão **não**), `on` ou `off`; na linha
 de comando, `-rebuild_rdeps=`.
 
-### Bibliotecas ausentes (`check-libs`)
-
-`slackdep check-libs` roda o `ldd` nos executáveis e bibliotecas ELF de cada
-pacote `_SBo` (ou dos pacotes informados; `all` = todos os pacotes do sistema)
-e lista o que ficou `not found`. Bibliotecas que o próprio pacote traz são
-ignoradas. Sai com código 100 se achar algo. O plugin roda essa checagem
-depois de um `slackpkg upgrade-all` que tenha atualizado binários.
-
-### Versão do próprio slackdep
-
-`slackdep version` e `slackdep check-updates` avisam quando existe versão
-mais nova publicada. `SELF_URL` diz onde ler:
-
-| `SELF_URL` | Como a versão é lida |
-|---|---|
-| `https://.../slackdep` | linha `VERSION=` do arquivo bruto (repositório público) |
-| `ssh://...`, `git@...`, `....git` | maior tag `vX.Y.Z` (`git ls-remote`) |
-| `/caminho/slackdep` | linha `VERSION=` de um arquivo local |
-
-`SELFCHECK=off` desliga. Sem resposta em poucos segundos, a checagem é
-ignorada em silêncio no `check-updates`.
-
----
-
-## Templates do slackpkg
-
-O `slackpkg generate-template` só grava no template os pacotes que constam
-na lista de pacotes do slackpkg; os SlackBuilds ficam de fora. Com o plugin:
-
-| Comando do slackpkg | O que o slackdep acrescenta |
-|---|---|
-| `slackpkg generate-template nome` | ao final, inclui no mesmo arquivo os SlackBuilds instalados (SBo e repositório local) que não são dependência |
-| `slackpkg install-template nome` | depois dos binários, compila e instala os SlackBuilds do template, com as dependências |
-| `slackpkg remove-template nome` | depois dos binários, remove os SlackBuilds do template (com os avisos e órfãos do `remove`) |
-
-Os nomes ficam no próprio `/etc/slackpkg/templates/nome.template`, abaixo de
-uma linha `# slackdep:`; o slackpkg ignora o que não conhece. `#include` é
-seguido. Pacotes registrados como dependência não entram: são resolvidos na
-instalação. Os mesmos comandos existem direto no `slackdep`.
-
 ---
 
 ## Opções de compilação por pacote
@@ -460,6 +541,25 @@ de novo. O arquivo some quando o plano termina.
 
 ---
 
+## Remoção e órfãos
+
+O registro `/var/lib/slackdep/registry` guarda, para cada pacote instalado
+pelo slackdep, se ele foi pedido (`explicit`) ou entrou como dependência
+(`dep`), além da árvore e da data.
+
+- `remove` avisa quando outro pacote instalado ainda depende do que vai sair e
+  pede confirmação (padrão: **não**). `-force=on` pula a pergunta.
+- Em seguida, calcula os órfãos em cadeia e oferece removê-los junto.
+- Pacotes que **não** estão no registro (instalados antes do slackdep, ou à
+  mão) contam como explícitos e nunca são removidos como órfãos. Use
+  `slackdep mark dep pacote` para mudar isso.
+
+> As dependências de pacotes **binários** só são conhecidas quando existe um
+> arquivo `.dep` para eles (veja "Arquivos .dep"). Antes de remover um órfão,
+> vale conferir se algum binário de terceiros sem `.dep` precisa dele.
+
+---
+
 ## Histórico e `undo`
 
 Cada execução que altera o sistema é uma transação gravada em
@@ -478,6 +578,8 @@ anterior e reinstala o que foi removido, usando os pacotes guardados em
 cache, aquele item é mostrado como "impossível" e o resto segue. Repetir o
 `undo` desfaz a transação anterior. A confirmação tem padrão **não**.
 
+---
+
 ## Limpeza do cache
 
 `slackdep clean-cache` apaga tudo (fontes, pacotes gerados, restos de
@@ -490,22 +592,6 @@ compilação). `slackdep clean-cache old` apaga só o que não serve mais:
 
 A lista é mostrada com os tamanhos antes da confirmação; com `--dry-run`,
 só a lista.
-
-## Assinatura GPG da árvore
-
-Com `CHECKGPG=on` (padrão: o `CHECKGPG` do `slackpkg.conf`), as árvores
-marcadas em `SBOGPG` só são atualizadas se o commit baixado tiver assinatura
-GPG válida, de uma chave presente no chaveiro do root. A conferência é feita
-antes de a árvore local mudar; se falhar, a árvore fica como estava.
-
-```bash
-SBOGPG['15.0']=on      # árvore oficial: commits assinados
-```
-
-A árvore do Ponce (`current`) **não é assinada**, por isso não vem marcada.
-Na primeira vez, importe a chave indicada na mensagem
-(`gpg --recv-keys CHAVE`). Os códigos-fonte continuam conferidos por MD5,
-que é o que o `.info` oferece.
 
 ---
 
@@ -547,34 +633,6 @@ alterado se o download falhar; `--dry-run` mostra o que seria feito. Depois:
 
 ---
 
-## Configurações do slackpkg
-
-O slackdep lê as configurações do slackpkg (`/etc/slackpkg`) a cada execução
-e segue o mesmo ambiente. `slackdep config` mostra o que foi lido.
-
-| De onde | O que o slackdep usa |
-|---|---|
-| `mirrors` | versão do Slackware do mirror ativo (`slackware64-current`, `slackware64-15.0`...): é a árvore do SBo sugerida em `TREE=ask` e usada em `TREE=auto` |
-| `slackpkg.conf` | `WGETFLAGS` (em todos os downloads), `CHECKMD5`, `CHECKGPG`, `BATCH`, `DEFAULT_ANSWER` e `WORKDIR` (lista de pacotes) como padrão, enquanto não definidos no `slackdep.conf` |
-| `blacklist` | pacote cujo **nome** casa com uma entrada não é instalado, atualizado nem recompilado; aparece em `check-updates` como "retido" |
-| `slackpkgplus.conf` | repositórios (`MIRRORPLUS`) para os binários e para os arquivos `.dep` |
-| lista de pacotes (`pkglist`) | binários disponíveis e a **versão do próprio slackdep**, se ele estiver publicado em algum repositório |
-
-Entradas da blacklist por tag, como `[0-9]+_SBo` (usada para o slackpkg não
-mexer nos pacotes do SBo), não casam com nome nenhum e não bloqueiam o
-slackdep. Para reter um pacote: acrescente o nome dele em
-`/etc/slackpkg/blacklist`.
-
-A checagem de versão do slackdep olha primeiro os repositórios do slackpkg
-(sem usar a rede): se houver um pacote `slackdep` mais novo, o aviso indica
-`slackpkg upgrade slackdep`. Depois, consulta `SELF_URL`.
-
-O `slackpkg.conf` é lido em subshell, sem alterar nada do slackpkg.
-`USE_SLACKPKG_CONF=off` no ambiente desliga a leitura e
-`SLACKPKG_CONFDIR` aponta para outro diretório.
-
----
-
 ## Arquivos .dep
 
 Pacotes binários de terceiros (os do alienBOB, por exemplo) podem vir com um
@@ -601,22 +659,29 @@ dependências em `orphans` e geram o aviso de dependentes no `remove`.
 
 ---
 
-## Remoção e órfãos
+## Bibliotecas ausentes (`check-libs`)
 
-O registro `/var/lib/slackdep/registry` guarda, para cada pacote instalado
-pelo slackdep, se ele foi pedido (`explicit`) ou entrou como dependência
-(`dep`), além da árvore e da data.
+`slackdep check-libs` roda o `ldd` nos executáveis e bibliotecas ELF de cada
+pacote `_SBo` (ou dos pacotes informados; `all` = todos os pacotes do sistema)
+e lista o que ficou `not found`. Bibliotecas que o próprio pacote traz são
+ignoradas. Sai com código 100 se achar algo. O plugin roda essa checagem
+depois de um `slackpkg upgrade-all` que tenha atualizado binários.
 
-- `remove` avisa quando outro pacote instalado ainda depende do que vai sair e
-  pede confirmação (padrão: **não**). `-force=on` pula a pergunta.
-- Em seguida, calcula os órfãos em cadeia e oferece removê-los junto.
-- Pacotes que **não** estão no registro (instalados antes do slackdep, ou à
-  mão) contam como explícitos e nunca são removidos como órfãos. Use
-  `slackdep mark dep pacote` para mudar isso.
+---
 
-> As dependências de pacotes **binários** só são conhecidas quando existe um
-> arquivo `.dep` para eles (veja "Arquivos .dep"). Antes de remover um órfão,
-> vale conferir se algum binário de terceiros sem `.dep` precisa dele.
+## Versão do próprio slackdep
+
+`slackdep version` e `slackdep check-updates` avisam quando existe versão
+mais nova publicada. `SELF_URL` diz onde ler:
+
+| `SELF_URL` | Como a versão é lida |
+|---|---|
+| `https://.../slackdep` | linha `VERSION=` do arquivo bruto (repositório público) |
+| `ssh://...`, `git@...`, `....git` | maior tag `vX.Y.Z` (`git ls-remote`) |
+| `/caminho/slackdep` | linha `VERSION=` de um arquivo local |
+
+`SELFCHECK=off` desliga. Sem resposta em poucos segundos, a checagem é
+ignorada em silêncio no `check-updates`.
 
 ---
 
@@ -658,11 +723,17 @@ WORKDIR=~/.cache/slackdep CACHEDIR=~/.cache/slackdep/cache ./slackdep update
 | `00slackdep.sh` | plugin do slackpkg (`/usr/libexec/slackpkg/functions.d`) |
 | `core-functions.sh` | toda a lógica (`/usr/libexec/slackdep`) |
 | `index.awk` | gera o índice a partir dos `.info`, `slack-desc` e `BUILD=` |
-| `slackdep.conf`, `aliases` | configuração padrão |
+| `slackdep.conf` | configuração padrão |
+| `aliases` | nomes de dependências que diferem entre o SBo e o Slackware |
+| `upstream` | origem da versão upstream de cada pacote (`check-upstream`) |
+| `buildopts` | opções de compilação por pacote |
+| `README.md`, `CHANGELOG.md` | documentação (vão para `/usr/doc/slackdep-<versão>`) |
 | `slackdep.SlackBuild`, `slack-desc`, `doinst.sh` | empacotamento |
 
-O `core-functions.sh` é dividido como o do slackpkg: utilitários e config →
-árvores e índice → estado do sistema → resolução → compilação → comandos.
+O `core-functions.sh` é dividido como o do slackpkg: utilitários e config
+(incluindo a leitura do `/etc/slackpkg`) → árvores, índice e repositório
+local → estado do sistema e arquivos `.dep` → resolução → compilação →
+comandos → integração com o slackpkg.
 
 ---
 
@@ -676,6 +747,8 @@ O `core-functions.sh` é dividido como o do slackpkg: utilitários e config →
   declaradas pelo mantenedor do SlackBuild não são vistas.
 - O template do slackpkg não guarda a árvore do SBo: o `install-template`
   usa a árvore configurada no momento.
+
+---
 
 ## Licença
 

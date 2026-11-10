@@ -21,8 +21,10 @@
 #     slackpkg e slackdep têm funções e variáveis com o mesmo nome
 #     (cleanup, WORKDIR, CONF...) e não podem dividir o mesmo shell.
 #   * Comandos que o slackpkg/slackpkg+ encerram por conta própria (search,
-#     update, check-updates, upgrade-all) recebem a parte do SBo na saída
-#     do programa (trap EXIT).
+#     update, check-updates, upgrade-all e os *-template) recebem a parte
+#     do SBo na saída do programa (trap EXIT).
+#   * Depois de um upgrade-all que atualize binários, roda o
+#     "slackdep check-libs" antes de atualizar os SlackBuilds.
 #
 # Para desativar (convenção do slackpkg para functions.d):
 #   chmod -x /usr/libexec/slackpkg/functions.d/00slackdep.sh
