@@ -143,6 +143,9 @@ if [ -z "$SLACKDEP_NESTED" ] && [ -x "$SLACKDEP_BIN" ]; then
 				# SBo. Se o usuário recusou a lista de binários, para tudo.
 				if [ -z "$LIST" ] || [ -n "$SHOWLIST" ]; then
 					echo
+					# Binários atualizados: algum pacote do SBo ficou apontando
+					# para uma biblioteca que mudou de soname?
+					[ -n "$SHOWLIST" ] && { _slackdep check-libs; echo; }
 					_slackdep upgrade-all
 				fi
 			;;

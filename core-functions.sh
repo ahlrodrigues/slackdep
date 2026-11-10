@@ -20,8 +20,17 @@ declare -A BIN         # nome -> repositório do slackpkg que tem o binário
 declare -A REG_REASON  # nome -> explicit | dep
 declare -A REG_TREE    # nome -> árvore usada na compilação
 
+# Repositório local e arquivos .dep
+declare -A LOCAL_SB    # nome -> caminho do SlackBuild no repositório local
+declare -A I_SRC       # nome -> diretório do SlackBuild local (vazio = árvore do SBo)
+declare -A D_REQ       # nome -> dependências declaradas no arquivo .dep
+declare -A D_FILE      # nome -> arquivo .dep usado
+declare -A I_DEPFILE   # nome -> .dep que originou o I_REQ (pacotes binários)
+declare -A DEP_MISSING # dependência ausente -> quem a requer (depcheck)
+
 # Resolução
 declare -A STATE ACTION IS_TARGET
+declare -A FORCE_REBUILD REBUILD_WHY
 ORDER=()
 MISSING=()
 README_NOTE=()
@@ -29,6 +38,8 @@ README_NOTE=()
 ARCH=$(uname -m)
 DEEP=${DEEP:-off}
 FORCE=${FORCE:-off}
+DRY_RUN=${DRY_RUN:-off}
+UNKNOWN_VER="?"        # versão que só o SlackBuild descobre na hora de compilar
 EXIT_CODE=0
 
 #========================================================================
@@ -74,7 +85,18 @@ need_args() {
 }
 
 need_root() {
-	[ "$(id -u)" = 0 ] || die "O comando '$CMD' precisa ser executado como root."
+	[ "$(id -u)" = 0 ] && return 0
+	case "$CMD" in
+		install|reinstall|upgrade|upgrade-all|remove|depfix)
+			die "O comando '$CMD' precisa ser executado como root (para só simular: -dry_run=on)." ;;
+	esac
+	die "O comando '$CMD' precisa ser executado como root."
+}
+
+# Fim de uma simulação: nada foi alterado
+dry_run_end() {
+	echo
+	echo "${c_yel}Simulação (-dry_run=on):${c_off} nada foi baixado, compilado, instalado ou removido."
 }
 
 # Trava para impedir duas instâncias alterando o sistema ao mesmo tempo
@@ -98,6 +120,8 @@ load_config() {
 	: "${CACHEDIR:=/var/cache/slackdep}" "${OUTPUT:=$CACHEDIR/packages}"
 	: "${BUILDROOT:=/tmp/slackdep}" "${JOBS:=1}" "${TREE:=ask}"
 	: "${SLACKPKG_PKGLIST:=/var/lib/slackpkg/pkglist}"
+	: "${SLACKPKGPLUS_CONF:=/etc/slackpkg/slackpkgplus.conf}"
+	: "${REBUILD_RDEPS:=ask}" "${FETCH_DEPS:=on}" "${SELFCHECK:=on}"
 }
 
 system_setup() {
@@ -105,12 +129,14 @@ system_setup() {
 	trap 'echo; cleanup 130' INT
 	trap 'cleanup 143' TERM
 
+	# Com -dry_run=on os comandos que alteram o sistema só mostram o plano:
+	# não precisam de root nem da trava.
 	case "$CMD" in
-		install|reinstall|upgrade|upgrade-all|remove|mark|clean-cache)
-			need_root ;;
-	esac
-	case "$CMD" in
-		update|install|reinstall|upgrade|upgrade-all|remove|mark|clean-cache)
+		install|reinstall|upgrade|upgrade-all|remove|depfix)
+			[ "$DRY_RUN" = on ] || { need_root; take_lock; } ;;
+		mark|clean-cache)
+			need_root; take_lock ;;
+		update)
 			take_lock ;;
 	esac
 }
@@ -140,11 +166,15 @@ Comandos:
   upgrade pacote...      atualiza pacotes _SBo instalados
   upgrade-all            atualiza todos os pacotes _SBo desatualizados
   check-updates          lista pacotes _SBo com nova versão na árvore
+  check-libs [p...|all]  procura bibliotecas ausentes (ldd) nos pacotes _SBo
+  depcheck [pacote...]   confere as dependências dos pacotes com arquivo .dep
+  depfix [pacote...]     instala as dependências ausentes apontadas pelos .dep
   remove pacote...       remove, avisa dependentes e oferece remover órfãos
   orphans                lista dependências que ninguém mais usa
   download pacote...     prepara SlackBuild + fontes sem compilar
   mark dep|explicit p... marca como instalado por dependência ou explícito
   clean-cache            apaga fontes, pacotes e diretórios de build em cache
+  version                versão instalada e se há versão nova do slackdep
   help                   ajuda completa
 EOF
 }
@@ -158,6 +188,10 @@ Opções (podem vir em qualquer posição):
   -binary=on|off         usar binários do slackpkg para dependências
   -deep=on|off           em "deps", descer também nas dependências já instaladas
   -force=on|off          remover mesmo com dependentes instalados
+  -dry_run=on|off        só mostrar o plano, sem alterar nada (dispensa root);
+                         também aceito como --dry-run
+  -rebuild_rdeps=ask|on|off
+                         recompilar quem depende do que foi atualizado
   -checkmd5=on|off       conferir MD5 dos códigos-fonte
   -keep_build=on|off     manter o diretório de compilação
   -jobs=N                compilação paralela (MAKEFLAGS=-jN)
@@ -170,6 +204,7 @@ Arquivos:
   $WORKDIR/trees/   árvores clonadas
   $WORKDIR/index/   índices
   $WORKDIR/registry pacotes instalados pelo slackdep (explícito/dependência)
+  $WORKDIR/deps/    arquivos .dep baixados dos repositórios do slackpkg+
   $LOGDIR/    logs de compilação
   $CACHEDIR/  fontes e pacotes gerados
 EOF
@@ -298,6 +333,83 @@ load_index() {
 	done < "$INDEX"
 }
 
+#------------------------------------------------------------------------
+# Repositório local de SlackBuilds (LOCALREPO)
+#
+# Um ou mais diretórios (separados por ":") com SlackBuilds próprios, no
+# formato nome/nome.SlackBuild ou categoria/nome/nome.SlackBuild. Eles têm
+# PRIORIDADE sobre a árvore do SBo: um SlackBuild local com o mesmo nome
+# substitui o da árvore. O índice local é lido a cada execução (são poucos
+# arquivos), então não depende de "slackdep update".
+#
+# A versão vem do próprio SlackBuild (VERSION=${VERSION:-x}), que é o que de
+# fato compila; o .info, se existir, fornece REQUIRES, DOWNLOAD e MD5SUM.
+# SlackBuild que só descobre a versão ao compilar fica com versão "?" e
+# nunca é dado como desatualizado.
+
+# Preenche LOCAL_SB (barato: só percorre os diretórios)
+local_scan() {
+	local repos=() repo sb dir n
+	LOCAL_SB=()
+	[ -n "$LOCALREPO" ] || return 0
+	IFS=: read -ra repos <<<"$LOCALREPO"
+	for repo in "${repos[@]}"; do
+		[ -d "$repo" ] || continue
+		for sb in "$repo"/*/*.SlackBuild "$repo"/*/*/*.SlackBuild; do
+			[ -f "$sb" ] || continue
+			dir=${sb%/*}
+			n=${sb##*/}
+			n=${n%.SlackBuild}
+			[ "${dir##*/}" = "$n" ] || continue
+			[ -n "${LOCAL_SB[$n]}" ] || LOCAL_SB[$n]=$sb
+		done
+	done
+}
+
+# Sobrepõe o índice da árvore com os SlackBuilds locais
+load_local() {
+	local n sb dir v b l r d m d6 m6 s sv sbld
+	local_scan
+	for n in "${!LOCAL_SB[@]}"; do
+		sb=${LOCAL_SB[$n]}
+		dir=${sb%/*}
+		v="" b="" r="" d="" m="" d6="" m6="" s=""
+		if [ -r "$dir/$n.info" ]; then
+			IFS=$'\037' read -r _ v b l r d m d6 m6 s < <(awk -f "$LIBDIR/index.awk" "$dir/$n.info")
+		else
+			s=$(sed -n 's/^[^#[:space:]][^:]*:[[:space:]]*[^(]*(\(.*\))[[:space:]]*$/\1/p' "$dir/slack-desc" 2>/dev/null | head -n1)
+		fi
+		sv=$(sed -n -e 's/^VERSION=\${VERSION:-\([^}$`]*\)}.*/\1/p' \
+			-e 's/^VERSION="\{0,1\}\([A-Za-z0-9._+]\{1,\}\)"\{0,1\}[[:space:]]*$/\1/p' "$sb" | head -n1)
+		if [ -n "$sv" ]; then
+			v=$sv
+		elif grep -q '^VERSION=' "$sb"; then
+			v=$UNKNOWN_VER       # calculada pelo SlackBuild (ex.: lida de um .deb)
+		fi
+		sbld=$(sed -n 's/^BUILD=\${BUILD:-\([0-9]\{1,\}\)}.*/\1/p' "$sb" | head -n1)
+		[ -n "$sbld" ] && b=$sbld
+		I_VER[$n]=${v:-$UNKNOWN_VER}; I_BLD[$n]=${b:-1}; I_LOC[$n]=${dir##*/}
+		I_REQ[$n]=$r;  I_DL[$n]=$d;   I_MD5[$n]=$m
+		I_DL64[$n]=$d6; I_MD564[$n]=$m6; I_DESC[$n]=$s
+		I_SRC[$n]=$dir
+	done
+}
+
+# Diretório do SlackBuild de um pacote: repositório local ou árvore do SBo
+pkg_dir() {
+	if [ -n "${I_SRC[$1]}" ]; then
+		PKG_DIR=${I_SRC[$1]}
+	else
+		PKG_DIR=$TREEDIR/${I_LOC[$1]}
+	fi
+}
+
+# "nome-versão" para exibição; a origem local aparece entre parênteses
+pkg_label() {
+	PKG_LABEL="$1-${I_VER[$1]}"
+	[ -n "${I_SRC[$1]}" ] && PKG_LABEL+=" ${c_gry}(local)${c_off}"
+}
+
 #========================================================================
 # 3. ESTADO DO SISTEMA
 #========================================================================
@@ -361,11 +473,157 @@ reg_del() {
 	unset 'REG_REASON[$n]' 'REG_TREE[$n]'
 }
 
+#------------------------------------------------------------------------
+# Arquivos .dep
+#
+# Pacotes binários de terceiros (alienBOB e outros) podem vir acompanhados
+# de um arquivo nome-versão-arch-build.dep com uma dependência por linha
+# (ou separadas por vírgula; "a|b" = alternativas). O slackdep procura
+# esses arquivos em:
+#   * DEPDIRS (lista separada por ":")
+#   * $WORKDIR/deps  (baixados dos repositórios http do slackpkg+ pelo
+#                     "slackdep update", só para os pacotes instalados)
+#   * repositórios locais (file:// e dir:/) configurados no slackpkg+
+#
+# Para pacotes que não vêm do SBo, o conteúdo do .dep passa a valer como
+# REQUIRES: entra em rdeps, remove, orphans, depcheck e depfix.
+
+# Imprime "repositório URL" para cada MIRRORPLUS do slackpkgplus.conf
+plus_mirrors() {
+	[ -r "$SLACKPKGPLUS_CONF" ] || return 0
+	(
+		declare -A MIRRORPLUS
+		. "$SLACKPKGPLUS_CONF" >/dev/null 2>&1
+		for k in "${!MIRRORPLUS[@]}"; do
+			printf '%s %s\n' "$k" "${MIRRORPLUS[$k]}"
+		done
+	)
+}
+
+# Preenche DEP_DIRS com os diretórios onde procurar arquivos .dep
+dep_dirs() {
+	local repo url
+	DEP_DIRS=()
+	[ -n "$DEPDIRS" ] && IFS=: read -ra DEP_DIRS <<<"$DEPDIRS"
+	DEP_DIRS+=("$WORKDIR/deps")
+	while read -r repo url; do
+		case "$url" in
+			dir:/*)   DEP_DIRS+=("${url#dir:}") ;;
+			file:/*)  DEP_DIRS+=("${url#file:/}") ;;   # file://home/x = /home/x
+		esac
+	done < <(plus_mirrors)
+}
+
+# Lê um arquivo .dep; resultado em DEP_LIST (nomes separados por espaço)
+read_depfile() {
+	local line item alt pick
+	DEP_LIST=""
+	while IFS= read -r line || [ -n "$line" ]; do
+		line=${line%%#*}
+		line=${line//,/ }
+		for item in $line; do
+			# Alternativas a|b: fica a que já estiver instalada, senão a primeira
+			pick=${item%%|*}
+			if [[ $item == *"|"* ]]; then
+				for alt in ${item//|/ }; do
+					[ -n "${INST[$alt]}" ] && { pick=$alt; break; }
+				done
+			fi
+			[ -n "$pick" ] && DEP_LIST+="${DEP_LIST:+ }$pick"
+		done
+	done < "$1"
+}
+
+# Preenche D_REQ / D_FILE. Havendo mais de um .dep para o mesmo pacote,
+# vale o da versão instalada; senão, o primeiro encontrado.
+load_depfiles() {
+	local dir f b n
+	D_REQ=(); D_FILE=()
+	dep_dirs
+	for dir in "${DEP_DIRS[@]}"; do
+		[ -d "$dir" ] || continue
+		while IFS= read -r f; do
+			b=${f##*/}
+			b=${b%.dep}
+			pkg_split "$b"
+			n=$P_NAME
+			if [ -n "${D_FILE[$n]}" ]; then
+				[ "$b" = "${INST[$n]}" ] || continue
+				[ "${D_FILE[$n]##*/}" = "$b.dep" ] && continue
+			fi
+			read_depfile "$f"
+			D_REQ[$n]=$DEP_LIST
+			D_FILE[$n]=$f
+		done < <(find "$dir" -maxdepth 5 -type f -name '*.dep' 2>/dev/null | sort)
+	done
+}
+
+# O .dep vira o REQUIRES dos pacotes que não são compilados do SBo
+apply_depfiles() {
+	local n
+	for n in "${!D_REQ[@]}"; do
+		if [ -n "${INST[$n]}" ]; then
+			pkg_split "${INST[$n]}"
+			is_managed "$n" && continue
+		elif [ -n "${I_VER[$n]}" ]; then
+			continue
+		fi
+		I_REQ[$n]=${D_REQ[$n]}
+		I_DEPFILE[$n]=${D_FILE[$n]}
+	done
+}
+
+# Baixa os .dep dos pacotes instalados que vieram de repositórios http do
+# slackpkg+ (um arquivo pequeno por pacote; quem não tem .dep fica marcado
+# para não ser consultado de novo).
+fetch_depfiles() {
+	local repo n ver arch bld full path ext url dir=$WORKDIR/deps got=0 f rc
+	local -A mirror keep
+	[ "$FETCH_DEPS" = on ] && [ -r "$SLACKPKG_PKGLIST" ] || return 0
+	while read -r repo url; do
+		case "$url" in http://*|https://*|ftp://*) mirror[$repo]=${url%/} ;; esac
+	done < <(plus_mirrors)
+	[ ${#mirror[@]} -gt 0 ] || return 0
+	mkdir -p "$dir" 2>/dev/null || return 0
+	load_installed
+	info "Conferindo arquivos .dep dos pacotes de: ${!mirror[*]}"
+	while read -r repo n ver arch bld full path ext; do
+		repo=${repo#SLACKPKGPLUS_}
+		[ -n "${mirror[$repo]}" ] && [ "${INST[$n]}" = "$full" ] || continue
+		keep[$full]=1
+		[ -e "$dir/$full.dep" ] || [ -e "$dir/$full.nodep" ] && continue
+		path=${path#./SLACKPKGPLUS_$repo}
+		wget -q --timeout=10 --tries=1 -O "$dir/$full.dep.part" "${mirror[$repo]}$path/$full.dep" 2>/dev/null
+		rc=$?
+		if [ "$rc" = 0 ] && [ -s "$dir/$full.dep.part" ] && ! grep -qi '<html' "$dir/$full.dep.part"; then
+			mv "$dir/$full.dep.part" "$dir/$full.dep"
+			echo "    $full.dep"
+			got=$((got + 1))
+		else
+			rm -f "$dir/$full.dep.part"
+			# 8 = o servidor respondeu que não existe; falha de rede tenta de novo depois
+			[ "$rc" = 8 ] && : > "$dir/$full.nodep"
+		fi
+	done < "$SLACKPKG_PKGLIST"
+	# Limpa o que não corresponde mais a um pacote instalado
+	for f in "$dir"/*.dep "$dir"/*.nodep; do
+		[ -e "$f" ] || continue
+		full=${f##*/}
+		full=${full%.dep}
+		full=${full%.nodep}
+		[ -n "${keep[$full]}" ] || rm -f "$f"
+	done
+	echo "    $got arquivo(s) .dep novo(s)."
+}
+
 load_state() {
 	load_index
+	load_local
 	load_installed
 	load_binaries
 	load_registry
+	load_depfiles
+	apply_depfiles
 	canonicalize_requires
 }
 
@@ -448,13 +706,21 @@ ver_gt() {
 	[ "$(printf '%s\n%s\n' "$1" "$2" | sort -V | tail -n1)" = "$1" ]
 }
 
+# Depois de um pkg_split: o pacote é gerenciado pelo slackdep? Vale a tag
+# _SBo ou, para SlackBuilds do repositório local, qualquer tag (cada um
+# pode usar a sua).
+is_managed() {
+	[ "$P_TAG" = _SBo ] || [ -n "${I_SRC[$1]}" ]
+}
+
 # O pacote instalado é _SBo e está ATRÁS da árvore (versão ou BUILD)?
 # Instalado mais novo que a árvore NÃO é desatualizado (veja is_ahead).
 is_outdated() {
 	local n=$1
 	[ -n "${INST[$n]}" ] && [ -n "${I_VER[$n]}" ] || return 1
+	[ "${I_VER[$n]}" != "$UNKNOWN_VER" ] || return 1
 	pkg_split "${INST[$n]}"
-	[ "$P_TAG" = _SBo ] || return 1
+	is_managed "$n" || return 1
 	if [ "$P_VER" = "${I_VER[$n]}" ]; then
 		[ -n "$P_BUILD" ] && [ "$P_BUILD" -lt "${I_BLD[$n]:-1}" ] 2>/dev/null
 		return
@@ -466,6 +732,7 @@ is_outdated() {
 is_ahead() {
 	local n=$1
 	[ -n "${INST[$n]}" ] && [ -n "${I_VER[$n]}" ] || return 1
+	[ "${I_VER[$n]}" != "$UNKNOWN_VER" ] || return 1
 	pkg_split "${INST[$n]}"
 	ver_gt "$P_VER" "${I_VER[$n]}"
 }
@@ -502,17 +769,25 @@ status_box() {
 #   build      compilar do SBo e instalar
 #   upgrade    pacote _SBo instalado e desatualizado (só alvos)
 #   reinstall  recompilar e reinstalar (comando reinstall)
+#   rebuild    recompilar porque uma dependência foi atualizada (FORCE_REBUILD)
 #   bin        dependência disponível como binário no slackpkg
 #   ok         já satisfeito, nada a fazer
 #   missing    não existe na árvore nem nos repositórios binários
+#
+# "Alvo" é o que foi pedido na linha de comando (IS_TARGET). Vale o
+# IS_TARGET, e não a forma como a resolução chegou ao pacote: um alvo que
+# também é dependência de outro alvo continua sendo atualizado.
 
 plan_action() {
-	local n=$1 t=$2
+	local n=$1 t=0
+	[ -n "${IS_TARGET[$n]}" ] && t=1
 	if [ -n "${INST[$n]}" ]; then
-		if [ "$t" = 1 ] && [ "$CMD" = reinstall ]; then
+		if [ "$t" = 1 ] && [ "$CMD" = reinstall ] && [ -n "${I_VER[$n]}" ]; then
 			ACTION[$n]=reinstall
 		elif [ "$t" = 1 ] && is_outdated "$n"; then
 			ACTION[$n]=upgrade
+		elif [ -n "${FORCE_REBUILD[$n]}" ] && [ -n "${I_VER[$n]}" ]; then
+			ACTION[$n]=rebuild
 		else
 			ACTION[$n]=ok
 		fi
@@ -537,10 +812,10 @@ resolve() {
 			die "Dependência circular envolvendo '$n' (requerido por '$parent')." ;;
 	esac
 	[ "$t" = 1 ] && IS_TARGET[$n]=1
-	plan_action "$n" "$t"
+	plan_action "$n"
 	STATE[$n]=visiting
 	case "${ACTION[$n]}" in
-		build|upgrade|reinstall)
+		build|upgrade|reinstall|rebuild)
 			for d in ${I_REQ[$n]}; do
 				if [ "$d" = "%README%" ]; then
 					README_NOTE+=("$n")
@@ -557,22 +832,81 @@ resolve() {
 	ORDER+=("$n")
 }
 
+# Resolve vários alvos: todos são marcados ANTES, para que um alvo
+# alcançado primeiro como dependência de outro não perca a atualização.
+resolve_targets() {
+	local n
+	for n in "$@"; do IS_TARGET[$n]=1; done
+	for n in "$@"; do resolve "$n" 1; done
+}
+
+# Refaz o plano do zero mantendo os alvos (usado após marcar FORCE_REBUILD)
+replan() {
+	local targets=("${!IS_TARGET[@]}") n
+	STATE=(); ACTION=(); IS_TARGET=(); ORDER=(); MISSING=(); README_NOTE=()
+	resolve_targets $(printf '%s\n' "${targets[@]}" | sort)
+	for n in $(printf '%s\n' "${!FORCE_REBUILD[@]}" | sort); do
+		resolve "$n" 0
+	done
+}
+
+# Depois de montar o plano: quem, entre os pacotes _SBo instalados, depende
+# diretamente de algo que será atualizado/reinstalado? Esses podem quebrar
+# (soname novo, ABI) e a recompilação é oferecida conforme REBUILD_RDEPS.
+offer_rebuild_rdeps() {
+	local n p d why changed=() cands=()
+	[ "$REBUILD_RDEPS" != off ] || return 0
+	for n in "${ORDER[@]}"; do
+		case "${ACTION[$n]}" in upgrade|reinstall) changed+=("$n") ;; esac
+	done
+	[ ${#changed[@]} -gt 0 ] || return 0
+	for p in $(printf '%s\n' "${!INST[@]}" | sort); do
+		[ -n "${I_VER[$p]}" ] && [ -n "${I_REQ[$p]}" ] || continue
+		case "${ACTION[$p]}" in build|upgrade|reinstall|rebuild) continue ;; esac
+		pkg_split "${INST[$p]}"
+		is_managed "$p" || continue
+		why=""
+		for d in ${I_REQ[$p]}; do
+			for n in "${changed[@]}"; do
+				[ "$d" = "$n" ] && why+="${why:+, }$n"
+			done
+		done
+		[ -n "$why" ] || continue
+		cands+=("$p")
+		REBUILD_WHY[$p]=$why
+	done
+	[ ${#cands[@]} -gt 0 ] || return 0
+	echo "Pacotes _SBo instalados que dependem do que será atualizado:"
+	for p in "${cands[@]}"; do
+		printf '  %-30s %s(depende de %s)%s\n' "$p" "$c_gry" "${REBUILD_WHY[$p]}" "$c_off"
+	done
+	if [ "$REBUILD_RDEPS" = on ] || ask "Recompilar também esses dependentes?" n; then
+		for p in "${cands[@]}"; do FORCE_REBUILD[$p]=1; done
+		replan
+	fi
+	echo
+}
+
 # Mostra o plano; PLAN_COUNT recebe o número de ações
 show_plan() {
 	local n txt clr detail role
 	PLAN_COUNT=0
 	for n in "${ORDER[@]}"; do
+		pkg_label "$n"
 		case "${ACTION[$n]}" in
-			build)     txt="compilar";  clr=$c_blu; detail="$n-${I_VER[$n]}" ;;
+			build)     txt="compilar";  clr=$c_blu; detail=$PKG_LABEL ;;
 			upgrade)   txt="atualizar"; clr=$c_red
 			           pkg_split "${INST[$n]}"
-			           detail="$n  $P_VER-$P_BUILD -> ${I_VER[$n]}-${I_BLD[$n]}" ;;
-			reinstall) txt="reinstalar"; clr=$c_yel; detail="$n-${I_VER[$n]}" ;;
+			           detail="$n  $P_VER-$P_BUILD -> ${I_VER[$n]}-${I_BLD[$n]}"
+			           [ -n "${I_SRC[$n]}" ] && detail+=" ${c_gry}(local)${c_off}" ;;
+			reinstall) txt="reinstalar"; clr=$c_yel; detail=$PKG_LABEL ;;
+			rebuild)   txt="recompilar"; clr=$c_yel
+			           detail="$PKG_LABEL  ${c_gry}(depende de ${REBUILD_WHY[$n]})${c_off}" ;;
 			bin)       txt="binario";   clr=$c_cyn; detail="$n  (repositório ${BIN[$n]}, via slackpkg)" ;;
 			*) continue ;;
 		esac
 		role=""
-		[ -n "${IS_TARGET[$n]}" ] || role="  ${c_gry}(dependência)${c_off}"
+		[ -n "${IS_TARGET[$n]}" ] || [ "${ACTION[$n]}" = rebuild ] || role="  ${c_gry}(dependência)${c_off}"
 		printf '  [%s%-10s%s] %s%s\n' "$clr" "$txt" "$c_off" "$detail" "$role"
 		PLAN_COUNT=$((PLAN_COUNT + 1))
 	done
@@ -619,6 +953,7 @@ select_sources() {
 md5_ok() {
 	local sum
 	[ "$CHECKMD5" = on ] || return 0
+	[ -n "$2" ] || return 0      # .info local sem MD5SUM: nada a conferir
 	read -r sum _ < <(md5sum "$1")
 	[ "$sum" = "$2" ]
 }
@@ -626,19 +961,33 @@ md5_ok() {
 # Copia o SlackBuild para $BUILDROOT/nome e baixa os fontes (com cache)
 prepare_build() {
 	local n=$1 src i url file cache
-	src=$TREEDIR/${I_LOC[$n]}
+	pkg_dir "$n"
+	src=$PKG_DIR
 	[ -d "$src" ] || { warn "SlackBuild não encontrado: $src"; return 1; }
 	BDIR=$BUILDROOT/$n
 	mkdir -p "$BUILDROOT" "$CACHEDIR/sources/$n" ||
 		{ warn "Sem permissão de escrita em $BUILDROOT ou $CACHEDIR"; return 1; }
 	rm -rf "$BDIR"
-	cp -a "$src" "$BDIR" || return 1
+	if [ -n "${I_SRC[$n]}" ]; then
+		# Repositório local: links simbólicos, para não duplicar fontes
+		# grandes que já estão ao lado do SlackBuild
+		cp -as "$src" "$BDIR" || return 1
+	else
+		cp -a "$src" "$BDIR" || return 1
+	fi
+	if [ -n "${I_SRC[$n]}" ] && [ -z "${I_DL[$n]}${I_DL64[$n]}" ]; then
+		return 0       # sem .info: o SlackBuild local cuida dos próprios fontes
+	fi
 	select_sources "$n" || return 1
 	for i in "${!SRC_URLS[@]}"; do
 		url=${SRC_URLS[$i]}
 		file=${url%%\?*}
 		file=${file##*/}
 		cache=$CACHEDIR/sources/$n/$file
+		if [ -n "${I_SRC[$n]}" ] && [ -e "$BDIR/$file" ]; then
+			echo "    Fonte local: $file"
+			continue
+		fi
 		if [ -f "$cache" ] && md5_ok "$cache" "${SRC_MD5S[$i]}"; then
 			echo "    Fonte em cache: $file"
 		else
@@ -649,6 +998,12 @@ prepare_build() {
 			if ! wget "${wopts[@]}" --tries=3 --timeout=30 -O "$cache.part" "$url"; then
 				rm -f "$cache.part"
 				warn "Falha ao baixar $url"
+				if [ -n "${I_SRC[$n]}" ]; then
+					# .info local desatualizado é comum; o SlackBuild pode
+					# já ter os fontes ao lado dele
+					warn "$n é local: seguindo com os arquivos de ${I_SRC[$n]}"
+					continue
+				fi
 				return 1
 			fi
 			mv "$cache.part" "$cache"
@@ -674,7 +1029,9 @@ build_pkg() {
 	info "Compilando $n-${I_VER[$n]}  (log: $log)"
 	(
 		cd "$BDIR" || exit 1
-		export OUTPUT TAG=_SBo MAKEFLAGS="-j$JOBS" TMP="$BUILDROOT/tmp-$n"
+		export OUTPUT MAKEFLAGS="-j$JOBS" TMP="$BUILDROOT/tmp-$n"
+		# SlackBuild local mantém a própria tag; os do SBo saem como _SBo
+		[ -n "${I_SRC[$n]}" ] || export TAG=_SBo
 		bash "./$n.SlackBuild"
 	) 2>&1 | tee "$log"
 	rc=${PIPESTATUS[0]}
@@ -726,18 +1083,21 @@ execute_plan() {
 	# 2) Compilações na ordem resolvida
 	for n in "${ORDER[@]}"; do
 		case "${ACTION[$n]}" in
-			build|upgrade|reinstall) ;;
+			build|upgrade|reinstall|rebuild) ;;
 			*) continue ;;
 		esac
 		if build_pkg "$n" && install_built "$n"; then
-			if [ -n "${IS_TARGET[$n]}" ]; then reason=explicit; else reason=dep; fi
-			reg_set "$n" "$reason"
+			# "rebuild" só recompila: o motivo registrado não muda
+			if [ "${ACTION[$n]}" != rebuild ]; then
+				if [ -n "${IS_TARGET[$n]}" ]; then reason=explicit; else reason=dep; fi
+				reg_set "$n" "$reason"
+			fi
 			ACTION[$n]=done
 		else
 			EXIT_CODE=1
 			left=()
 			for n in "${ORDER[@]}"; do
-				case "${ACTION[$n]}" in build|upgrade|reinstall) left+=("$n") ;; esac
+				case "${ACTION[$n]}" in build|upgrade|reinstall|rebuild) left+=("$n") ;; esac
 			done
 			warn "Interrompido. Não processados: ${left[*]}"
 			return 1
@@ -760,6 +1120,12 @@ cmd_trees() {
 		printf '             %s%s%s\n' "$c_gry" "$(tree_status "$t")" "$c_off"
 	done
 	[ "$TREE" = ask ] && echo "(TREE=ask: a árvore é perguntada a cada uso)"
+	if [ -n "$LOCALREPO" ]; then
+		local_scan
+		printf '+ %s%-10s%s %s\n' "$c_bld" "local" "$c_off" "$LOCALREPO"
+		printf '             %s%s SlackBuilds, com prioridade sobre a árvore do SBo%s\n' \
+			"$c_gry" "${#LOCAL_SB[@]}" "$c_off"
+	fi
 }
 
 cmd_update() {
@@ -783,6 +1149,7 @@ cmd_update() {
 	for t in "${list[@]}"; do
 		update_tree "$t" || EXIT_CODE=1
 	done
+	fetch_depfiles
 }
 
 cmd_search() {
@@ -802,7 +1169,8 @@ cmd_search() {
 	echo "SlackBuilds encontrados para \"$1\" (árvore $TREE):"
 	echo
 	while read -r n; do
-		printf '%s %-34s %s%s%s\n' "$(status_box "$n")" "$n-${I_VER[$n]}" "$c_gry" "${I_DESC[$n]}" "$c_off"
+		printf '%s %-34s %s%s%s%s\n' "$(status_box "$n")" "$n-${I_VER[$n]}" "$c_gry" \
+			"${I_SRC[$n]:+(local) }" "${I_DESC[$n]}" "$c_off"
 	done < <(printf '%s\n' "${found[@]}" | sort)
 	echo
 	echo "Total: ${#found[@]}"
@@ -814,13 +1182,23 @@ cmd_info() {
 	load_state
 	for n in "$@"; do
 		if [ -z "${I_VER[$n]}" ]; then
+			if [ -n "${I_DEPFILE[$n]}" ] || [ -n "${D_FILE[$n]}" ]; then
+				echo "'$n' não é um SlackBuild, mas tem arquivo .dep:"
+				depcheck_one "$n"
+				continue
+			fi
 			warn "'$n' não existe na árvore $TREE. Tente: slackdep search $n"
 			EXIT_CODE=20
 			continue
 		fi
-		dir=$TREEDIR/${I_LOC[$n]}
+		pkg_dir "$n"
+		dir=$PKG_DIR
 		echo "${c_bld}$n${c_off} ${I_VER[$n]} (BUILD ${I_BLD[$n]}) — ${I_DESC[$n]}"
-		echo "Local:      ${I_LOC[$n]}  (árvore $TREE)"
+		if [ -n "${I_SRC[$n]}" ]; then
+			echo "Local:      ${I_SRC[$n]}  (repositório local)"
+		else
+			echo "Local:      ${I_LOC[$n]}  (árvore $TREE)"
+		fi
 		printf 'Situação:   %s' "$(status_box "$n")"
 		[ -n "${INST[$n]}" ] && printf '  %s' "${INST[$n]}"
 		[ -n "${REG_REASON[$n]}" ] && printf '  (slackdep: %s)' "${REG_REASON[$n]}"
@@ -837,9 +1215,11 @@ cmd_info() {
 		else
 			echo "Requer:     nada além da instalação completa do Slackware"
 		fi
-		echo
-		echo "${c_bld}--- $n.info ---${c_off}"
-		cat "$dir/$n.info"
+		if [ -r "$dir/$n.info" ]; then
+			echo
+			echo "${c_bld}--- $n.info ---${c_off}"
+			cat "$dir/$n.info"
+		fi
 		if [ -r "$dir/README" ]; then
 			echo
 			echo "${c_bld}--- README ---${c_off}"
@@ -914,17 +1294,17 @@ cmd_rdeps() {
 		done
 	done
 	if [ ${#found[@]} -eq 0 ]; then
-		echo "Nenhum SlackBuild da árvore $TREE depende de '$n'."
+		echo "Nenhum SlackBuild da árvore $TREE (nem arquivo .dep) depende de '$n'."
 		return
 	fi
-	echo "SlackBuilds que dependem diretamente de '$n' (árvore $TREE):"
+	echo "Dependem diretamente de '$n' (árvore $TREE e arquivos .dep):"
 	while read -r p; do
 		printf '  %s %s\n' "$(status_box "$p")" "$p"
 	done < <(printf '%s\n' "${found[@]}" | sort)
 }
 
 cmd_install() {
-	local n
+	local n targets=()
 	choose_tree
 	load_state
 	for n in "$@"; do
@@ -941,8 +1321,11 @@ cmd_install() {
 			EXIT_CODE=20
 			continue
 		fi
-		resolve "$n" 1
+		targets+=("$n")
 	done
+	resolve_targets "${targets[@]}"
+	check_missing
+	offer_rebuild_rdeps
 	check_missing
 	echo "Plano (árvore $TREE):"
 	show_plan
@@ -954,6 +1337,10 @@ cmd_install() {
 		return
 	fi
 	show_readme_notes
+	if [ "$DRY_RUN" = on ]; then
+		dry_run_end
+		return
+	fi
 	echo
 	ask "Prosseguir com $PLAN_COUNT ação(ões)?" s || cleanup 0
 	execute_plan
@@ -965,7 +1352,7 @@ collect_outdated() {
 	OUTDATED=(); NOTINTREE=(); AHEAD=()
 	for n in $(printf '%s\n' "${!INST[@]}" | sort); do
 		pkg_split "${INST[$n]}"
-		[ "$P_TAG" = _SBo ] || continue
+		is_managed "$n" || continue
 		if [ -z "${I_VER[$n]}" ]; then
 			NOTINTREE+=("$n")
 		elif is_outdated "$n"; then
@@ -977,7 +1364,7 @@ collect_outdated() {
 }
 
 cmd_check_updates() {
-	local n
+	local n src
 	choose_tree
 	load_state
 	collect_outdated
@@ -996,7 +1383,9 @@ cmd_check_updates() {
 		echo "Instalados em versão mais nova que a árvore $TREE (mantidos):"
 		for n in "${AHEAD[@]}"; do
 			pkg_split "${INST[$n]}"
-			printf '  %-30s %s-%s  (árvore: %s-%s)\n' "$n" "$P_VER" "$P_BUILD" "${I_VER[$n]}" "${I_BLD[$n]}"
+			src=árvore
+			[ -n "${I_SRC[$n]}" ] && src="repositório local"
+			printf '  %-30s %s-%s  (%s: %s-%s)\n' "$n" "$P_VER" "$P_BUILD" "$src" "${I_VER[$n]}" "${I_BLD[$n]}"
 		done
 	fi
 	if [ ${#NOTINTREE[@]} -gt 0 ]; then
@@ -1010,6 +1399,7 @@ cmd_check_updates() {
 			fi
 		done
 	fi
+	self_check quiet
 }
 
 cmd_upgrade_all() {
@@ -1021,13 +1411,17 @@ cmd_upgrade_all() {
 		echo "Nada a atualizar: pacotes _SBo em dia com a árvore $TREE."
 		return
 	fi
-	for n in "${OUTDATED[@]}"; do
-		resolve "$n" 1
-	done
+	resolve_targets "${OUTDATED[@]}"
+	check_missing
+	offer_rebuild_rdeps
 	check_missing
 	echo "Plano (árvore $TREE):"
 	show_plan
 	show_readme_notes
+	if [ "$DRY_RUN" = on ]; then
+		dry_run_end
+		return
+	fi
 	echo
 	ask "Prosseguir com $PLAN_COUNT ação(ões)?" s || cleanup 0
 	execute_plan
@@ -1090,7 +1484,7 @@ cmd_remove() {
 			blocked=1
 		fi
 	done
-	if [ "$blocked" = 1 ] && [ "$FORCE" != on ]; then
+	if [ "$blocked" = 1 ] && [ "$FORCE" != on ] && [ "$DRY_RUN" != on ]; then
 		ask "Remover mesmo assim? Esses pacotes podem parar de funcionar." n || cleanup 0
 	fi
 
@@ -1103,9 +1497,15 @@ cmd_remove() {
 		echo
 		echo "Dependências que ficariam órfãs (instaladas pelo slackdep, ninguém mais usa):"
 		for n in "${ORPH[@]}"; do printf '  %s\n' "${INST[$n]}"; done
-		if ask "Remover também as órfãs?" s; then
+		if [ "$DRY_RUN" = on ]; then
+			echo "(na execução real, a remoção das órfãs é perguntada)"
+		elif ask "Remover também as órfãs?" s; then
 			final+=("${ORPH[@]}")
 		fi
+	fi
+	if [ "$DRY_RUN" = on ]; then
+		dry_run_end
+		return
 	fi
 	echo
 	ask "Remover ${#final[@]} pacote(s)?" s || cleanup 0
@@ -1187,6 +1587,252 @@ cmd_clean_cache() {
 	info "Cache limpo."
 }
 
+#------------------------------------------------------------------------
+# depcheck / depfix — dependências declaradas em arquivos .dep
+#
+
+# Mostra as dependências do .dep de um pacote; ausentes vão para DEP_MISSING
+depcheck_one() {
+	local n=$1 d f=${I_DEPFILE[$1]:-${D_FILE[$1]}}
+	printf '%s%s%s' "$c_bld" "${INST[$n]:-$n}" "$c_off"
+	[ -n "${INST[$n]}" ] || printf '  %s(não instalado)%s' "$c_gry" "$c_off"
+	printf '\n  %s%s%s\n' "$c_gry" "$f" "$c_off"
+	if [ -z "${D_REQ[$n]}" ]; then
+		echo "  (arquivo .dep vazio)"
+		return 0
+	fi
+	for d in ${D_REQ[$n]}; do
+		canon_dep "$d"
+		d=${CANON[$d]}
+		printf '  %s %s' "$(status_box "$d")" "$d"
+		[ -n "${ALIAS_FROM[$d]}" ] && printf ' %s(no .dep: %s)%s' "$c_gry" "${ALIAS_FROM[$d]}" "$c_off"
+		if [ -z "${INST[$d]}" ]; then
+			if [ "$USE_BINARY" = on ] && [ -n "${BIN[$d]}" ]; then
+				printf ' %s(repositório %s)%s' "$c_cyn" "${BIN[$d]}" "$c_off"
+			elif [ -n "${I_VER[$d]}" ]; then
+				printf ' %s(SBo %s)%s' "$c_gry" "${I_VER[$d]}" "$c_off"
+			fi
+			DEP_MISSING[$d]+="${DEP_MISSING[$d]:+, }$n"
+		fi
+		echo
+	done
+}
+
+# Lista de pacotes a conferir: os pedidos, ou todos os instalados com .dep
+depcheck_list() {
+	local n
+	DEP_PKGS=()
+	if [ $# -gt 0 ]; then
+		for n in "$@"; do
+			if [ -z "${D_FILE[$n]}" ]; then
+				warn "Nenhum arquivo .dep encontrado para '$n'."
+				EXIT_CODE=20
+				continue
+			fi
+			DEP_PKGS+=("$n")
+		done
+	else
+		for n in $(printf '%s\n' "${!D_FILE[@]}" | sort); do
+			[ -n "${INST[$n]}" ] && DEP_PKGS+=("$n")
+		done
+	fi
+}
+
+depcheck_report() {
+	local n
+	DEP_MISSING=()
+	depcheck_list "$@"
+	if [ ${#DEP_PKGS[@]} -eq 0 ]; then
+		[ $# -gt 0 ] && return 0
+		echo "Nenhum pacote instalado tem arquivo .dep. Procurei em:"
+		printf '  %s\n' "${DEP_DIRS[@]}"
+		echo "Defina DEPDIRS em $CONFFILE ou rode \"slackdep update\" para baixar os"
+		echo ".dep dos repositórios do slackpkg+."
+		return 0
+	fi
+	for n in "${DEP_PKGS[@]}"; do
+		depcheck_one "$n"
+		echo
+	done
+}
+
+cmd_depcheck() {
+	local d
+	choose_tree
+	load_state
+	depcheck_report "$@"
+	[ ${#DEP_PKGS[@]} -gt 0 ] || return 0
+	if [ ${#DEP_MISSING[@]} -eq 0 ]; then
+		echo "Todas as dependências declaradas nos .dep estão instaladas."
+		return
+	fi
+	echo "Dependências ausentes:"
+	for d in $(printf '%s\n' "${!DEP_MISSING[@]}" | sort); do
+		printf '  %-30s %s(requerido por %s)%s\n' "$d" "$c_gry" "${DEP_MISSING[$d]}" "$c_off"
+	done
+	echo
+	echo "Para instalar: slackdep depfix${*:+ $*}"
+	EXIT_CODE=100
+}
+
+cmd_depfix() {
+	local d
+	choose_tree
+	load_state
+	depcheck_report "$@" > /dev/null
+	if [ ${#DEP_MISSING[@]} -eq 0 ]; then
+		echo "Nada a fazer: nenhuma dependência de arquivo .dep está ausente."
+		return
+	fi
+	for d in $(printf '%s\n' "${!DEP_MISSING[@]}" | sort); do
+		resolve "$d" 0 "${DEP_MISSING[$d]}"
+	done
+	check_missing
+	echo "Plano (dependências de arquivos .dep, árvore $TREE):"
+	show_plan
+	show_readme_notes
+	if [ "$DRY_RUN" = on ]; then
+		dry_run_end
+		return
+	fi
+	echo
+	ask "Prosseguir com $PLAN_COUNT ação(ões)?" s || cleanup 0
+	execute_plan
+}
+
+#------------------------------------------------------------------------
+# check-libs — bibliotecas compartilhadas ausentes
+#
+# Depois de um "slackpkg upgrade-all" (principalmente no -current) uma
+# biblioteca do sistema pode mudar de soname e deixar pacotes compilados
+# do SBo apontando para um arquivo que não existe mais. Este comando roda
+# o ldd nos executáveis e bibliotecas de cada pacote e aponta o que ficou
+# "not found".
+
+# Imprime "arquivo<TAB>biblioteca" para cada dependência não resolvida
+pkg_broken_libs() {
+	local log=$ROOT/var/log/packages/$1 f magic lib cands=()
+	local -A own
+	while IFS= read -r f; do
+		case "$f" in */|install/*|./) continue ;; esac
+		own[${f##*/}]=1
+		case "/$f" in
+			*/bin/*|*/sbin/*|*/lib/*|*/lib64/*|*/libexec/*|/opt/*) ;;
+			*) continue ;;
+		esac
+		f=$ROOT/$f
+		[ -f "$f" ] && [ ! -L "$f" ] && [ -r "$f" ] || continue
+		[ -x "$f" ] || [[ ${f##*/} == *.so* ]] || continue
+		cands+=("$f")
+	done < <(sed '1,/^FILE LIST:/d' "$log")
+	for f in "${cands[@]}"; do
+		# Só ELF: os 4 primeiros bytes são \177ELF
+		magic=""
+		IFS= read -r -N4 magic < "$f" 2>/dev/null
+		[ "$magic" = $'\177ELF' ] || continue
+		while read -r lib; do
+			# Biblioteca que o próprio pacote traz (achada por wrapper/rpath)
+			[ -n "${own[$lib]}" ] && continue
+			printf '%s\t%s\n' "$f" "$lib"
+		done < <(ldd "$f" 2>/dev/null | awk '/=> not found/ { print $1 }' | sort -u)
+	done
+}
+
+cmd_check_libs() {
+	local n out f lib list=() broken=() i=0
+	load_installed
+	load_registry
+	local_scan
+	if [ "$1" = all ]; then
+		mapfile -t list < <(printf '%s\n' "${!INST[@]}" | sort)
+	elif [ $# -gt 0 ]; then
+		for n in "$@"; do
+			[ -n "${INST[$n]}" ] && list+=("$n") || { warn "'$n' não está instalado."; EXIT_CODE=20; }
+		done
+	else
+		for n in $(printf '%s\n' "${!INST[@]}" | sort); do
+			is_sbo_installed "$n" && list+=("$n")
+		done
+	fi
+	[ ${#list[@]} -gt 0 ] || { echo "Nenhum pacote a verificar."; return; }
+	echo "Verificando bibliotecas de ${#list[@]} pacote(s)..."
+	for n in "${list[@]}"; do
+		i=$((i + 1))
+		[ -t 2 ] && printf '\r\e[K  %d/%d %s' "$i" "${#list[@]}" "$n" >&2
+		out=$(pkg_broken_libs "${INST[$n]}")
+		[ -n "$out" ] || continue
+		[ -t 2 ] && printf '\r\e[K' >&2
+		broken+=("$n")
+		echo "${c_bld}${INST[$n]}${c_off}"
+		while IFS=$'\t' read -r f lib; do
+			printf '  %s  %s->%s %s%s%s\n' "$f" "$c_gry" "$c_off" "$c_red" "$lib" "$c_off"
+		done <<<"$out"
+	done
+	[ -t 2 ] && printf '\r\e[K' >&2
+	if [ ${#broken[@]} -eq 0 ]; then
+		echo "Nenhuma biblioteca ausente."
+		return
+	fi
+	echo
+	echo "${#broken[@]} pacote(s) com bibliotecas ausentes. Para recompilar os que vêm do SBo:"
+	echo "  slackdep reinstall ${broken[*]}"
+	EXIT_CODE=100
+}
+
+#------------------------------------------------------------------------
+# Versão do próprio slackdep
+#
+# SELF_URL aponta para onde a versão publicada pode ser lida:
+#   http(s)://.../slackdep   arquivo "slackdep" bruto (lê a linha VERSION=)
+#   URL git (ssh://, git@, *.git)  maior tag vX.Y.Z do repositório
+#   /caminho/slackdep        arquivo local (ex.: clone de desenvolvimento)
+
+self_latest() {
+	local u=$SELF_URL
+	[ -n "$u" ] || return 1
+	case "$u" in
+		ssh://*|git://*|git@*|*.git)
+			GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND='ssh -o BatchMode=yes -o ConnectTimeout=5' \
+				timeout 10 git ls-remote --tags --refs "$u" 2>/dev/null |
+				sed -n 's#.*refs/tags/v\{0,1\}\([0-9][0-9A-Za-z.]*\)$#\1#p' | sort -V | tail -n1 ;;
+		http://*|https://*|ftp://*)
+			wget -q --timeout=5 --tries=1 -O - "$u" 2>/dev/null |
+				sed -n 's/^VERSION=\([0-9][0-9A-Za-z.]*\)$/\1/p' | head -n1 ;;
+		*)
+			[ -r "$u" ] && sed -n 's/^VERSION=\([0-9][0-9A-Za-z.]*\)$/\1/p' "$u" | head -n1 ;;
+	esac
+}
+
+# self_check [quiet] — com "quiet" só fala quando há versão nova
+self_check() {
+	local latest quiet=$1
+	if [ "$SELFCHECK" != on ] || [ -z "$SELF_URL" ]; then
+		[ -n "$quiet" ] || echo "Checagem de nova versão desativada (SELFCHECK/SELF_URL em $CONFFILE)."
+		return 0
+	fi
+	latest=$(self_latest)
+	if [ -z "$latest" ]; then
+		[ -n "$quiet" ] || echo "Não foi possível consultar a versão publicada em $SELF_URL"
+		return 0
+	fi
+	if ver_gt "$latest" "$VERSION"; then
+		[ -n "$quiet" ] && echo
+		echo "${c_yel}Nova versão do slackdep disponível:${c_off} $latest (instalada: $VERSION)"
+		[ -n "$SELF_HOME" ] && echo "  $SELF_HOME"
+	elif [ -z "$quiet" ]; then
+		if ver_gt "$VERSION" "$latest"; then
+			echo "Esta cópia ($VERSION) é mais nova que a publicada ($latest)."
+		else
+			echo "O slackdep está na versão mais recente."
+		fi
+	fi
+}
+
+cmd_version() {
+	echo "slackdep $VERSION"
+	self_check
+}
+
 #========================================================================
 # 7. INTEGRAÇÃO COM O SLACKPKG (usado pelo plugin 00slackdep.sh)
 #========================================================================
@@ -1195,6 +1841,7 @@ cmd_clean_cache() {
 is_sbo_installed() {
 	[ -n "${INST[$1]}" ] || return 1
 	[ -n "${REG_REASON[$1]}" ] && return 0
+	[ -n "${LOCAL_SB[$1]}" ] && return 0
 	pkg_split "${INST[$1]}"
 	[ "$P_TAG" = _SBo ]
 }
@@ -1223,6 +1870,9 @@ cmd_route() {
 			sboname[$nm]=1
 		done < "$f"
 	done
+	# SlackBuilds do repositório local também são atendidos pelo slackdep
+	local_scan
+	for nm in "${!LOCAL_SB[@]}"; do sboname[$nm]=1; done
 	load_installed
 	USE_BINARY=on load_binaries
 	load_registry

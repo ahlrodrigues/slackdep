@@ -225,6 +225,30 @@ SBOREPO['meu']=https://exemplo.org/meus-slackbuilds.git
 SBOBRANCH['meu']=main
 ```
 
+### Repositório local
+
+`LOCALREPO` aponta para um ou mais diretórios (separados por `:`) com
+SlackBuilds próprios, no formato `nome/nome.SlackBuild` (ou
+`categoria/nome/nome.SlackBuild`):
+
+```bash
+LOCALREPO=/home/usuario/.slackbuilds
+```
+
+- Tem **prioridade** sobre a árvore do SBo: um SlackBuild local substitui o de
+  mesmo nome da árvore, em qualquer árvore escolhida.
+- É lido a cada execução; não depende de `slackdep update`.
+- A versão vem do próprio SlackBuild (`VERSION=${VERSION:-x}`), que é o que de
+  fato compila. O `.info` é opcional e fornece `REQUIRES`, `DOWNLOAD` e
+  `MD5SUM`. SlackBuild que só descobre a versão ao compilar (lendo um `.deb`,
+  por exemplo) aparece com versão `?` e nunca é dado como desatualizado.
+- Fontes que já estão ao lado do SlackBuild são usados direto; o diretório é
+  espelhado com links simbólicos, sem copiar arquivos grandes.
+- A tag do SlackBuild local é respeitada (não é forçada para `_SBo`), e o
+  pacote instalado é tratado como gerenciado mesmo com outra tag.
+- Aparece em `trees`, `search` e `info` marcado como `(local)`, e os nomes
+  locais também são atendidos pelos comandos do slackpkg.
+
 ---
 
 ## Comando slackdep
@@ -244,12 +268,16 @@ o slackpkg não tem:
 | `reinstall pacote...` | recompila e reinstala |
 | `upgrade pacote...` | atualiza pacotes `_SBo` instalados |
 | `upgrade-all` | atualiza todos os `_SBo` desatualizados |
-| `check-updates` | lista atualizações (sai com código 100 se houver, como o slackpkg) |
+| `check-updates` | lista atualizações (sai com código 100 se houver, como o slackpkg) e avisa de versão nova do próprio slackdep |
+| `check-libs [pacote...\|all]` | roda o `ldd` nos pacotes `_SBo` e aponta bibliotecas ausentes |
+| `depcheck [pacote...]` | confere as dependências dos pacotes que têm arquivo `.dep` |
+| `depfix [pacote...]` | instala as dependências ausentes apontadas pelos `.dep` |
 | `remove pacote...` | remove, avisa dependentes e oferece remover órfãos |
 | `orphans` | dependências instaladas pelo slackdep que ninguém mais usa |
 | `download pacote...` | prepara SlackBuild + fontes sem compilar |
 | `mark dep\|explicit pacote...` | ajusta o motivo registrado de um pacote |
 | `clean-cache` | apaga fontes, pacotes gerados e diretórios de build |
+| `version` | versão instalada e se há versão nova publicada |
 
 ### Opções
 
@@ -261,6 +289,8 @@ Ficam no formato do slackpkg (`-opção=valor`) e podem vir em qualquer posiçã
 | `-binary=on\|off` | usar binários do slackpkg para dependências |
 | `-deep=on\|off` | em `deps`, descer também nas dependências já instaladas |
 | `-force=on\|off` | remover mesmo com dependentes instalados |
+| `-dry_run=on\|off` (ou `--dry-run`) | só mostra o plano; nada é alterado e não precisa de root |
+| `-rebuild_rdeps=ask\|on\|off` | recompilar quem depende do que foi atualizado |
 | `-checkmd5=on\|off` | conferir o MD5 dos fontes |
 | `-keep_build=on\|off` | manter o diretório de compilação |
 | `-jobs=N` | `MAKEFLAGS=-jN` |
@@ -268,7 +298,20 @@ Ficam no formato do slackpkg (`-opção=valor`) e podem vir em qualquer posiçã
 | `-color=auto\|on\|off` | cores |
 
 Comandos de consulta (`search`, `info`, `deps`, `rdeps`, `check-updates`,
-`orphans`, `trees`) funcionam como usuário comum depois do primeiro `update`.
+`check-libs`, `depcheck`, `orphans`, `trees`, `version`) funcionam como
+usuário comum depois do primeiro `update`.
+
+### Simulação (`-dry_run=on`)
+
+`install`, `reinstall`, `upgrade`, `upgrade-all`, `remove` e `depfix` aceitam
+`-dry_run=on` (ou `--dry-run`): o plano é montado e mostrado normalmente, mas
+nada é baixado, compilado, instalado ou removido. Nesse modo não é preciso
+ser root nem a trava é usada.
+
+```bash
+slackdep --dry-run install qgis
+slackdep -dry_run=on upgrade-all
+```
 
 ---
 
@@ -318,7 +361,69 @@ Atualização só é proposta quando a versão da árvore é **maior** que a ins
 (`sort -V`) ou, na mesma versão, quando o `BUILD` do SlackBuild subiu (rebuild
 por mudança de soname, comum no -current). Pacotes compilados em versão mais
 nova que a árvore aparecem em `check-updates` como "mantidos" e nunca são
-rebaixados. Só pacotes com tag `_SBo` entram nas atualizações.
+rebaixados. Só pacotes com tag `_SBo` (ou vindos do repositório local) entram
+nas atualizações.
+
+Quando vários alvos são atualizados juntos e um é dependência do outro, os
+dois são atualizados, na ordem certa.
+
+### Dependentes de um pacote atualizado
+
+Ao atualizar ou reinstalar um pacote, o slackdep lista os pacotes `_SBo`
+instalados que dependem **diretamente** dele e oferece recompilá-los (uma
+biblioteca nova pode mudar de soname). Eles entram no plano como
+`[recompilar]`, depois da dependência, e o motivo registrado não muda.
+
+`REBUILD_RDEPS=ask` (padrão, resposta padrão **não**), `on` ou `off`; na linha
+de comando, `-rebuild_rdeps=`.
+
+### Bibliotecas ausentes (`check-libs`)
+
+`slackdep check-libs` roda o `ldd` nos executáveis e bibliotecas ELF de cada
+pacote `_SBo` (ou dos pacotes informados; `all` = todos os pacotes do sistema)
+e lista o que ficou `not found`. Bibliotecas que o próprio pacote traz são
+ignoradas. Sai com código 100 se achar algo. O plugin roda essa checagem
+depois de um `slackpkg upgrade-all` que tenha atualizado binários.
+
+### Versão do próprio slackdep
+
+`slackdep version` e `slackdep check-updates` avisam quando existe versão
+mais nova publicada. `SELF_URL` diz onde ler:
+
+| `SELF_URL` | Como a versão é lida |
+|---|---|
+| `https://.../slackdep` | linha `VERSION=` do arquivo bruto (repositório público) |
+| `ssh://...`, `git@...`, `....git` | maior tag `vX.Y.Z` (`git ls-remote`) |
+| `/caminho/slackdep` | linha `VERSION=` de um arquivo local |
+
+`SELFCHECK=off` desliga. Sem resposta em poucos segundos, a checagem é
+ignorada em silêncio no `check-updates`.
+
+---
+
+## Arquivos .dep
+
+Pacotes binários de terceiros (os do alienBOB, por exemplo) podem vir com um
+arquivo `nome-versão-arch-build.dep` listando as dependências, uma por linha
+(ou separadas por vírgula; `a|b` indica alternativas). O slackdep procura
+esses arquivos em:
+
+- `DEPDIRS` (diretórios separados por `:`);
+- repositórios locais do slackpkg+ (`file://` e `dir:/` em `MIRRORPLUS`);
+- `/var/lib/slackdep/deps/`, onde o `slackdep update` guarda os `.dep` dos
+  pacotes **instalados** que vieram de repositórios http do slackpkg+
+  (`FETCH_DEPS=off` desliga).
+
+```bash
+slackdep depcheck              # todos os instalados que têm .dep
+slackdep depcheck wine         # um pacote, instalado ou não
+slackdep depfix wine           # instala o que falta (binário ou SBo)
+```
+
+O `depfix` usa a mesma resolução do `install`: binário pelo slackpkg quando
+existe, senão compila do SBo. Para pacotes que não vêm do SBo, o `.dep` passa
+a valer como `REQUIRES`, então eles também aparecem em `rdeps`, protegem suas
+dependências em `orphans` e geram o aviso de dependentes no `remove`.
 
 ---
 
@@ -335,9 +440,9 @@ pelo slackdep, se ele foi pedido (`explicit`) ou entrou como dependência
   mão) contam como explícitos e nunca são removidos como órfãos. Use
   `slackdep mark dep pacote` para mudar isso.
 
-> As dependências de pacotes **binários** (alienbob, oficiais) não são
-> conhecidas pelo slackdep. Antes de remover um órfão, vale conferir se algum
-> binário de terceiros precisa dele.
+> As dependências de pacotes **binários** só são conhecidas quando existe um
+> arquivo `.dep` para eles (veja "Arquivos .dep"). Antes de remover um órfão,
+> vale conferir se algum binário de terceiros sem `.dep` precisa dele.
 
 ---
 
@@ -350,6 +455,7 @@ pelo slackdep, se ele foi pedido (`explicit`) ou entrou como dependência
 | `/var/lib/slackdep/trees/<árvore>/` | clone raso da árvore |
 | `/var/lib/slackdep/index/<árvore>` | índice (campos separados por `\037`) |
 | `/var/lib/slackdep/registry` | `nome\|motivo\|árvore\|data` |
+| `/var/lib/slackdep/deps/` | arquivos `.dep` baixados dos repositórios do slackpkg+ |
 | `/var/lib/slackdep/logs/<pacote>.log` | log da última compilação |
 | `/var/cache/slackdep/sources/<pacote>/` | fontes baixados (reaproveitados se o MD5 confere) |
 | `/var/cache/slackdep/packages/` | pacotes gerados (`OUTPUT`) |
@@ -384,7 +490,10 @@ O `core-functions.sh` é dividido como o do slackpkg: utilitários e config →
 
 ## Limitações conhecidas
 
-- Não lê os arquivos `.dep` que alguns repositórios binários publicam.
+- `check-libs` só enxerga o que o `ldd` enxerga: bibliotecas carregadas em
+  tempo de execução (`dlopen`) e módulos de linguagens interpretadas ficam de
+  fora.
+- A recompilação de dependentes considera só dependentes diretos.
 - `REQUIRES` é a única fonte de dependências; dependências só de runtime não
   declaradas pelo mantenedor do SlackBuild não são vistas.
 - Opções de compilação (variáveis que o README de cada SlackBuild aceita) ainda

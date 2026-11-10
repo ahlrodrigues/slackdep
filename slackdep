@@ -14,7 +14,7 @@
 # (at your option) any later version.
 #
 
-VERSION=0.2.0
+VERSION=0.3.0
 PATH=/bin:/usr/bin:/sbin:/usr/sbin
 export LC_COLLATE=C
 
@@ -48,6 +48,9 @@ while [ $# -gt 0 ]; do
 		-binary=on|-binary=off)       USE_BINARY=${1#*=} ;;
 		-deep=on|-deep=off)           DEEP=${1#*=} ;;
 		-force=on|-force=off)         FORCE=${1#*=} ;;
+		-dry_run=on|-dry_run=off)     DRY_RUN=${1#*=} ;;
+		--dry-run|-dry-run)           DRY_RUN=on ;;
+		-rebuild_rdeps=ask|-rebuild_rdeps=on|-rebuild_rdeps=off) REBUILD_RDEPS=${1#*=} ;;
 		-checkmd5=on|-checkmd5=off)   CHECKMD5=${1#*=} ;;
 		-keep_build=on|-keep_build=off) KEEP_BUILD=${1#*=} ;;
 		-batch=on|-batch=off)         BATCH=${1#*=} ;;
@@ -76,7 +79,7 @@ setup_colors
 case "$CMD" in
 	help|version|update|trees|search|info|deps|rdeps|install|reinstall|\
 	upgrade|upgrade-all|check-updates|remove|orphans|download|mark|clean-cache|\
-	_route) ;;
+	check-libs|depcheck|depfix|_route) ;;
 	*) die "Comando desconhecido: $CMD (veja: slackdep help)" ;;
 esac
 
@@ -87,7 +90,10 @@ system_setup
 #
 case "$CMD" in
 	help)          full_usage ;;
-	version)       echo "slackdep $VERSION" ;;
+	version)       cmd_version ;;
+	check-libs)    cmd_check_libs "${ARGS[@]}" ;;
+	depcheck)      cmd_depcheck "${ARGS[@]}" ;;
+	depfix)        cmd_depfix "${ARGS[@]}" ;;
 	trees)         cmd_trees ;;
 	update)        cmd_update "${ARGS[@]}" ;;
 	search)        need_args 1; cmd_search "${ARGS[@]}" ;;
