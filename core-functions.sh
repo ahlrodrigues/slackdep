@@ -260,6 +260,8 @@ Comandos:
   undo                   desfaz a última transação
   version                versão instalada e se há versão nova do slackdep
   config                 configurações em uso e o que foi lido do slackpkg
+  self-updating [list|on|off|add p...|remove p...]
+                         apps que se atualizam sozinhos (SELF_UPDATING)
   help                   ajuda completa
 EOF
 }
@@ -317,51 +319,31 @@ pkg_split() {
 
 tree_names() { printf '%s\n' "${!SBOREPO[@]}" | sort; }
 
-# Define TREE (perguntando se TREE=ask), TREEDIR e INDEX
+# Árvore do SBo para a versão do Slackware instalada (/etc/slackware-version):
+#   "Slackware 15.0+"  -> current   (o "+" indica -current)
+#   "Slackware 15.0"   -> 15.0
+slackware_tree() {
+	local line=""
+	[ -r /etc/slackware-version ] && IFS= read -r line < /etc/slackware-version
+	if [[ $line == *+* ]]; then
+		echo current
+	elif [[ $line =~ ([0-9]+\.[0-9]+) ]]; then
+		echo "${BASH_REMATCH[1]}"
+	fi
+}
+
+# Define TREE, TREEDIR e INDEX. Sem -tree=NOME (ou TREE=ask/auto), a árvore
+# é a que corresponde à versão do Slackware; não há mais pergunta.
 choose_tree() {
-	local trees=() t i ans def=""
+	local trees=() def
 	mapfile -t trees < <(tree_names)
 	[ ${#trees[@]} -gt 0 ] || die "Nenhuma árvore definida em SBOREPO ($CONFFILE)."
 
-	# Sugestão: a versão do Slackware que o mirror do slackpkg aponta; sem
-	# isso, -current se o sistema for -current, senão a versão estável
-	if [ -n "$SP_SLACKVER" ] && [ -n "${SBOREPO[$SP_SLACKVER]}" ]; then
-		def=$SP_SLACKVER
-	elif grep -q '+' /etc/slackware-version 2>/dev/null && [ -n "${SBOREPO[current]}" ]; then
-		def=current
-	else
-		def=$(sed -n 's/^Slackware \([0-9.]*\).*/\1/p' /etc/slackware-version 2>/dev/null)
-		[ -n "${SBOREPO[$def]}" ] || def=${trees[0]}
-	fi
-
-	# auto: a árvore sugerida, sem perguntar (usado em consultas pelo slackpkg)
-	[ "$TREE" = auto ] && TREE=$def
-
-	if [ -z "$TREE" ] || [ "$TREE" = ask ]; then
-		if [ ${#trees[@]} -eq 1 ]; then
-			TREE=${trees[0]}
-		elif [ "$BATCH" = on ] || ! [ -t 0 ]; then
-			TREE=$def
-			warn "Usando a árvore '$TREE' (defina com -tree=NOME)."
-		else
-			echo "Qual árvore do SBo usar?"
-			for i in "${!trees[@]}"; do
-				t=${trees[$i]}
-				printf '  %d) %-10s %s%s%s\n' $((i + 1)) "$t" "$c_gry" "$(tree_status "$t")" "$c_off"
-			done
-			printf 'Escolha [1-%d] (Enter = %s): ' ${#trees[@]} "$def"
-			read -r ans
-			if [ -z "$ans" ]; then
-				TREE=$def
-			elif [[ $ans =~ ^[0-9]+$ ]] && [ "$ans" -ge 1 ] && [ "$ans" -le ${#trees[@]} ]; then
-				TREE=${trees[$((ans - 1))]}
-			elif [ -n "${SBOREPO[$ans]}" ]; then
-				TREE=$ans
-			else
-				die "Opção inválida: $ans"
-			fi
-			echo
-		fi
+	if [ -z "$TREE" ] || [ "$TREE" = ask ] || [ "$TREE" = auto ]; then
+		def=$(slackware_tree)
+		[ -n "$def" ] && [ -n "${SBOREPO[$def]}" ] ||
+			die "Não há árvore do SBo para a versão do Slackware ($(head -n1 /etc/slackware-version 2>/dev/null)). Use -tree=NOME."
+		TREE=$def
 	fi
 	[ -n "${SBOREPO[$TREE]}" ] || die "Árvore desconhecida: '$TREE'. Disponíveis: $(tree_names | tr '\n' ' ')"
 	TREEDIR=$WORKDIR/trees/$TREE
@@ -822,6 +804,32 @@ is_managed() {
 	[ "$P_TAG" = _SBo ] || [ -n "${I_SRC[$1]}" ]
 }
 
+# Apps que se atualizam sozinhos (Electron, como o Obsidian) guardam a versão
+# baixada em ~/.config/<pacote>/<pacote>-X.Y.Z.asar. Procura a maior versão
+# nas homes de todos os usuários (o slackdep roda como root). Vazio = nada.
+self_update_ver() {
+	local n=$1 d f v best=""
+	for d in /home/*/.config/"$n" "${HOME:-/nonexistent}/.config/$n"; do
+		for f in "$d/$n"-*.asar; do
+			[ -f "$f" ] || continue
+			v=${f##*/}; v=${v#"$n"-}; v=${v%.asar}
+			[[ $v =~ ^[0-9][0-9.]*$ ]] || continue
+			best=$(printf '%s\n%s\n' "$best" "$v" | sed '/^$/d' | sort -V | tail -n1)
+		done
+	done
+	printf '%s' "$best"
+}
+
+# Detecção de self-update ligada para o pacote? SELF_UPDATING=on (todos),
+# off (nenhum) ou uma lista de pacotes separados por espaço.
+self_updating_on() {
+	case "$SELF_UPDATING" in
+		off) return 1 ;;
+		on | "") return 0 ;;
+		*) [[ " $SELF_UPDATING " == *" $1 "* ]] ;;
+	esac
+}
+
 # O pacote instalado é _SBo e está ATRÁS da árvore (versão ou BUILD)?
 # Instalado mais novo que a árvore NÃO é desatualizado (veja is_ahead).
 is_outdated() {
@@ -830,6 +838,14 @@ is_outdated() {
 	[ "${I_VER[$n]}" != "$UNKNOWN_VER" ] || return 1
 	pkg_split "${INST[$n]}"
 	is_managed "$n" || return 1
+	# App que se atualiza sozinho já está mais novo que a árvore: não é "atrás"
+	if self_updating_on "$n"; then
+		local sv
+		sv=$(self_update_ver "$n")
+		if [ -n "$sv" ] && ! ver_gt "${I_VER[$n]}" "$sv"; then
+			return 1
+		fi
+	fi
 	if [ "$P_VER" = "${I_VER[$n]}" ]; then
 		[ -n "$P_BUILD" ] && [ "$P_BUILD" -lt "${I_BLD[$n]:-1}" ] 2>/dev/null
 		return
@@ -995,6 +1011,118 @@ offer_rebuild_rdeps() {
 		replan
 	fi
 	echo
+}
+
+#------------------------------------------------------------------------
+# slackdep self-updating: gerencia SELF_UPDATING no arquivo de configuração
+#   list                     mostra a configuração atual
+#   on | off                 todos os pacotes | nenhum
+#   add pacote...            acrescenta à lista (vira lista se estava off)
+#   remove pacote...         tira da lista (sem pacotes restantes vira off)
+
+# Grava SELF_UPDATING no arquivo de configuração em uso ($CONFFILE)
+set_self_updating() {
+	local v=$1 tmp
+	[ -w "$CONFFILE" ] || die "Sem permissão de escrita em $CONFFILE (rode como root)."
+	tmp=$(mktemp "$TMPDIR/conf.XXXXXX") || die "mktemp falhou"
+	awk -v v="$v" '
+		/^SELF_UPDATING=/ { print "SELF_UPDATING=${SELF_UPDATING:-\"" v "\"}"; done = 1; next }
+		{ print }
+		END { if (!done) print "SELF_UPDATING=${SELF_UPDATING:-\"" v "\"}" }
+	' "$CONFFILE" > "$tmp" && cat "$tmp" > "$CONFFILE" || die "Falha ao gravar $CONFFILE"
+	rm -f "$tmp"
+	SELF_UPDATING=$v
+	info "SELF_UPDATING=\"$v\" gravado em $CONFFILE"
+}
+
+cmd_self_updating() {
+	local sub=${ARGS[0]:-list} item list=() kept=()
+	case "$sub" in
+		list)
+			echo "SELF_UPDATING=${SELF_UPDATING:-on} (arquivo: $CONFFILE)"
+			case "${SELF_UPDATING:-on}" in
+				on)  echo "  detecção para todos os pacotes" ;;
+				off) echo "  detecção desligada" ;;
+				*)   for item in $SELF_UPDATING; do echo "  $item"; done ;;
+			esac
+			;;
+		on|off)
+			need_root
+			set_self_updating "$sub"
+			;;
+		add)
+			need_root
+			need_args 2
+			if [ "${SELF_UPDATING:-on}" = on ]; then
+				echo "A detecção já vale para todos os pacotes (SELF_UPDATING=on)."
+				return 0
+			fi
+			[ "${SELF_UPDATING:-on}" = off ] || list=($SELF_UPDATING)
+			for item in "${ARGS[@]:1}"; do
+				compgen -G "$ROOT/var/log/packages/$item-*" >/dev/null ||
+					warn "$item não está instalado; adicionado mesmo assim."
+				[[ " ${list[*]} " == *" $item "* ]] || list+=("$item")
+			done
+			set_self_updating "${list[*]}"
+			;;
+		remove)
+			need_root
+			need_args 2
+			if [ "${SELF_UPDATING:-on}" = on ]; then
+				die "SELF_UPDATING=on vale para todos. Use: slackdep self-updating off, depois add."
+			fi
+			[ "${SELF_UPDATING:-on}" = off ] && { echo "A lista já está vazia (SELF_UPDATING=off)."; return 0; }
+			for item in $SELF_UPDATING; do
+				for pkg in "${ARGS[@]:1}"; do
+					[ "$item" = "$pkg" ] && continue 2
+				done
+				kept+=("$item")
+			done
+			[ ${#kept[@]} -eq $(wc -w <<<"$SELF_UPDATING") ] && warn "Nenhum desses pacotes estava na lista."
+			set_self_updating "${kept[*]:-off}"
+			;;
+		*)
+			die "Uso: slackdep self-updating [list|on|off|add pacote...|remove pacote...]"
+			;;
+	esac
+}
+
+# Escolha de quais pacotes ATUALIZAR. Só mexe nas ações "upgrade" (pacotes
+# instalados que estão atrás da árvore): dependências novas (build/bin) e
+# recompilações continuam no plano, porque o alvo depende delas.
+# Resposta: Enter = todos; n = nenhum; números (ex.: "1 3") ou nomes.
+select_upgrades() {
+	local n i pick ans cands=()
+	[ "$BATCH" = on ] || [ "$DRY_RUN" = on ] || ! [ -t 0 ] && return 0
+	for n in "${ORDER[@]}"; do
+		[ "${ACTION[$n]}" = upgrade ] && cands+=("$n")
+	done
+	[ ${#cands[@]} -gt 0 ] || return 0
+	echo "Pacotes a atualizar:"
+	for i in "${!cands[@]}"; do
+		printf '  %d) %s\n' $((i + 1)) "${cands[$i]}"
+	done
+	printf 'Quais atualizar? (Enter = todos, n = nenhum, ex.: 1 3) '
+	read -r ans
+	ans=${ans,,}
+	case "$ans" in
+		"" | todos | all | s | sim | y | yes) return 0 ;;
+	esac
+	for n in "${cands[@]}"; do ACTION[$n]=ok; done
+	if [ "$ans" != n ] && [ "$ans" != nenhum ] && [ "$ans" != none ] && [ "$ans" != no ]; then
+		for pick in $ans; do
+			if [[ $pick =~ ^[0-9]+$ ]]; then
+				[ "$pick" -ge 1 ] && [ "$pick" -le ${#cands[@]} ] || die "Opção inválida: $pick"
+				n=${cands[$((pick - 1))]}
+			else
+				[[ " ${cands[*]} " == *" $pick "* ]] || die "'$pick' não está na lista de atualizações."
+				n=$pick
+			fi
+			ACTION[$n]=upgrade
+		done
+	fi
+	echo
+	show_plan
 }
 
 # Mostra o plano; PLAN_COUNT recebe o número de ações
@@ -1484,7 +1612,9 @@ cmd_install() {
 		dry_run_end
 		return
 	fi
+	select_upgrades
 	echo
+	[ "$PLAN_COUNT" -gt 0 ] || { echo "Nada a fazer."; cleanup 0; }
 	ask "Prosseguir com $PLAN_COUNT ação(ões)?" s || cleanup 0
 	execute_plan
 }
@@ -1578,7 +1708,9 @@ cmd_upgrade_all() {
 		dry_run_end
 		return
 	fi
+	select_upgrades
 	echo
+	[ "$PLAN_COUNT" -gt 0 ] || { echo "Nada a fazer."; cleanup 0; }
 	ask "Prosseguir com $PLAN_COUNT ação(ões)?" s || cleanup 0
 	execute_plan
 }
@@ -1856,7 +1988,9 @@ cmd_depfix() {
 		dry_run_end
 		return
 	fi
+	select_upgrades
 	echo
+	[ "$PLAN_COUNT" -gt 0 ] || { echo "Nada a fazer."; cleanup 0; }
 	ask "Prosseguir com $PLAN_COUNT ação(ões)?" s || cleanup 0
 	execute_plan
 }
@@ -2360,7 +2494,9 @@ cmd_resume() {
 		dry_run_end
 		return
 	fi
+	select_upgrades
 	echo
+	[ "$PLAN_COUNT" -gt 0 ] || { echo "Nada a fazer."; cleanup 0; }
 	ask "Prosseguir com $PLAN_COUNT ação(ões)?" s || cleanup 0
 	execute_plan
 }

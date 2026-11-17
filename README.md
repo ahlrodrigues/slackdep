@@ -8,8 +8,13 @@ Ele lê as árvores do [SlackBuilds.org](https://slackbuilds.org), resolve o
 remove. Também registra o que entrou só como dependência, para poder limpar
 órfãos depois.
 
-Além disso, na versão 0.3.0:
+Recursos principais:
 
+- escolhe a árvore do SBo pela **versão do Slackware** (`/etc/slackware-version`),
+  sem perguntar, e deixa **escolher quais pacotes atualizar** antes de
+  confirmar;
+- não oferece **downgrade** de apps que se atualizam sozinhos (como o Obsidian),
+  com o comando `self-updating` para gerenciar isso;
 - segue as **configurações do slackpkg** (mirror, blacklist, `WGETFLAGS`,
   `CHECKMD5`, `CHECKGPG`, templates);
 - aceita um **repositório local** de SlackBuilds, com prioridade sobre o SBo;
@@ -56,6 +61,7 @@ Prosseguir com 29 ação(ões)? (S/n)
 - [Árvores: -current e 15.0](#árvores--current-e-150)
 - [Assinatura GPG da árvore](#assinatura-gpg-da-árvore)
 - [Como a resolução funciona](#como-a-resolução-funciona)
+- [Escolher o que atualizar](#escolher-o-que-atualizar)
 - [Opções de compilação por pacote](#opções-de-compilação-por-pacote)
 - [Retomar um plano interrompido](#retomar-um-plano-interrompido)
 - [Remoção e órfãos](#remoção-e-órfãos)
@@ -123,6 +129,10 @@ Os arquivos de configuração (`slackdep.conf`, `aliases`, `upstream` e
 esquema de `slackpkg new-config`). Se você alterou algum deles em
 `/etc/slackdep`, a versão nova fica ao lado como `.new`, para você comparar.
 
+> **Vindo da 0.3.0:** o `slackdep.conf` ganhou `SELF_UPDATING`. Com `TREE=ask`
+> (padrão), o slackdep não pergunta mais a árvore: ela vem de
+> `/etc/slackware-version`.
+
 > **Vindo da 0.2.0:** o `slackdep.conf` ganhou variáveis (`LOCALREPO`,
 > `DEPDIRS`, `REBUILD_RDEPS`, `CHECKGPG`, `SBOGPG`, `SELF_URL`, `CHANGELOG`).
 > Sem elas o slackdep usa os padrões, mas vale comparar com o `.conf.new`.
@@ -151,7 +161,7 @@ sudo env SLACKDEP_BIN=$PWD/slackdep slackpkg install termcolor
 ```bash
 slackdep config                    # o que foi lido do slackpkg e está em uso
 slackdep trees                     # árvores configuradas e situação
-sudo slackdep update               # pergunta qual árvore e baixa
+sudo slackdep update               # baixa a árvore da versão do Slackware
 sudo slackdep update all           # baixa/atualiza todas
 slackpkg search rclone             # resultados do slackpkg + do SBo
 slackpkg info termcolor            # .info, dependências e README
@@ -278,7 +288,7 @@ e segue o mesmo ambiente. `slackdep config` mostra o que foi lido.
 
 | De onde | O que o slackdep usa |
 |---|---|
-| `mirrors` | versão do Slackware do mirror ativo (`slackware64-current`, `slackware64-15.0`...): é a árvore do SBo sugerida em `TREE=ask` e usada em `TREE=auto` |
+| `mirrors` | mirror ativo; a versão do Slackware que ele aponta não decide mais a árvore (ela vem de `/etc/slackware-version`) |
 | `slackpkg.conf` | `WGETFLAGS` (em todos os downloads), `CHECKMD5`, `CHECKGPG`, `BATCH`, `DEFAULT_ANSWER` e `WORKDIR` (lista de pacotes) como padrão, enquanto não definidos no `slackdep.conf` |
 | `blacklist` | pacote cujo **nome** casa com uma entrada não é instalado, atualizado nem recompilado; aparece em `check-updates` como "retido" |
 | `slackpkgplus.conf` | repositórios (`MIRRORPLUS`) para os binários e para os arquivos `.dep` |
@@ -315,7 +325,7 @@ o slackpkg não tem:
 | `install pacote...` | resolve, compila e instala com as dependências |
 | `reinstall pacote...` | recompila e reinstala |
 | `upgrade pacote...` | atualiza pacotes `_SBo` instalados |
-| `upgrade-all` | atualiza todos os `_SBo` desatualizados |
+| `upgrade-all` | atualiza os `_SBo` desatualizados; antes da confirmação, você escolhe quais (Enter = todos, `n` = nenhum, números ou nomes) |
 | `check-updates` | lista atualizações (sai com código 100 se houver, como o slackpkg) e avisa de versão nova do próprio slackdep |
 | `check-libs [pacote...\|all]` | roda o `ldd` nos pacotes `_SBo` e aponta bibliotecas ausentes |
 | `depcheck [pacote...]` | confere as dependências dos pacotes que têm arquivo `.dep` |
@@ -333,6 +343,7 @@ o slackpkg não tem:
 | `undo` | desfaz a última transação |
 | `check-upstream [pacote...\|all]` | compara instalado, SlackBuild e a versão publicada pelo autor |
 | `bump pacote [versão]` | leva um SlackBuild local para a versão nova |
+| `self-updating [list\|on\|off\|add pacote...\|remove pacote...]` | gerencia `SELF_UPDATING`: apps que se atualizam sozinhos (`add`/`remove` exigem root) |
 | `version` | versão instalada e se há versão nova publicada |
 | `config` | configurações em uso e o que foi lido do slackpkg |
 
@@ -382,18 +393,18 @@ Duas árvores vêm configuradas em `/etc/slackdep/slackdep.conf`:
 | `current` | github.com/Ponce/slackbuilds, ramo `current` | Slackware -current |
 | `15.0`    | github.com/SlackBuildsOrg/slackbuilds, `15.0`| Slackware 15.0     |
 
-A escolha é feita **no momento do uso**:
+A árvore é escolhida pela **versão do Slackware** em `/etc/slackware-version`,
+sem perguntar:
 
-- `TREE=ask` (padrão): pergunta a cada ação (instalar, atualizar, remover) e
-  sugere a árvore que combina com `/etc/slackware-version`.
-- `TREE=auto`: usa a sugestão sem perguntar. As consultas feitas pelo
-  slackpkg (`search`, `info`, `check-updates`) sempre usam `auto`.
+- `15.0+` (o `+` indica -current) → `current`;
+- `15.0` → `15.0`.
+
+- `TREE=ask` ou `TREE=auto` (padrão): usa a árvore da versão do Slackware.
+  Se não houver árvore para essa versão, o slackdep para e pede `-tree=NOME`.
 - Pelo slackpkg, `current:pacote` ou `15.0:pacote`; no `slackdep`,
   `-tree=current` ou `-tree=15.0`.
 - Variável de ambiente, nos dois casos: `TREE=15.0 slackpkg install pacote`.
-- `TREE=current` no `.conf`: fixa uma padrão.
-
-No modo `-batch=on` ou sem terminal, usa a sugestão automática e avisa.
+- `TREE=current` no `.conf`: fixa uma árvore padrão.
 
 Para acrescentar outra árvore (um fork seu, por exemplo):
 
@@ -499,6 +510,65 @@ nas atualizações.
 
 Quando vários alvos são atualizados juntos e um é dependência do outro, os
 dois são atualizados, na ordem certa.
+
+### Apps que se atualizam sozinhos
+
+Alguns programas (o Obsidian, por exemplo) se atualizam pelo próprio app. A
+versão nova fica no diretório do usuário, em
+`~/.config/<pacote>/<pacote>-X.Y.Z.asar`, e o pacote instalado continua
+antigo. Sem tratamento, o slackdep ofereceria "atualizar" para a versão da
+árvore mesmo quando o app já roda uma versão mais nova (um downgrade).
+
+O slackdep procura essa versão nas homes de todos os usuários (`/home/*`) e
+na home atual. Se o app já estiver em versão igual ou maior que a da árvore,
+a atualização não é oferecida.
+
+`SELF_UPDATING` no `slackdep.conf` controla a detecção:
+
+| Valor | Efeito |
+|---|---|
+| `on` (padrão) | detecta para todos os pacotes |
+| `off` | desliga |
+| `"obsidian rclone"` | detecta só para os pacotes da lista |
+
+O comando `self-updating` altera essa lista no arquivo de configuração em uso
+(`add` e `remove` exigem root):
+
+```bash
+slackdep self-updating list            # configuração atual
+sudo slackdep self-updating add obsidian
+sudo slackdep self-updating remove obsidian
+sudo slackdep self-updating off
+```
+
+`add` com `SELF_UPDATING=on` não faz nada, porque a detecção já vale para
+todos. Para usar uma lista, rode `off` e depois `add`.
+
+A detecção cobre o padrão `.asar` dos apps Electron. Um app que se atualiza
+de outro jeito precisa de `SELF_UPDATING=off` (ou de uma regra nova). Um
+`.asar` antigo que sobrou pode esconder uma atualização real do pacote;
+apagar o arquivo antigo resolve.
+
+## Escolher o que atualizar
+
+Antes de confirmar, `install`, `reinstall`, `upgrade` e `upgrade-all` listam
+os pacotes que seriam **atualizados** e perguntam quais:
+
+```
+Pacotes a atualizar:
+  1) obsidian
+  2) rclone
+Quais atualizar? (Enter = todos, n = nenhum, ex.: 1 3)
+```
+
+- Enter: todos.
+- `n`: nenhum.
+- Números (`1 3`) ou nomes (`rclone`): só os escolhidos.
+
+Só as ações **atualizar** podem ser desmarcadas. Dependências novas
+(`compilar`, `binário`) e recompilações continuam no plano, porque o pacote
+pedido depende delas. Com `-dry_run=on`, a seleção não aparece: a simulação
+mostra o plano completo.
 
 ### Dependentes de um pacote atualizado
 
@@ -739,6 +809,11 @@ comandos → integração com o slackpkg.
 
 ## Limitações conhecidas
 
+- Desmarcar uma atualização na escolha não recalcula os dependentes: um
+  dependente pode ainda ser listado para recompilação mesmo sem a dependência
+  ser atualizada.
+- A detecção de apps que se atualizam sozinhos cobre só o padrão `.asar`
+  (Electron). Outros casos usam `SELF_UPDATING=off` ou a lista.
 - `check-libs` só enxerga o que o `ldd` enxerga: bibliotecas carregadas em
   tempo de execução (`dlopen`) e módulos de linguagens interpretadas ficam de
   fora.

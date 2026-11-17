@@ -1,5 +1,49 @@
 # Histórico de mudanças
 
+## 0.4.0 — 2026-11-17
+
+### Novos comandos
+
+| Comando | Para quê |
+|---|---|
+| `self-updating [list\|on\|off\|add pacote...\|remove pacote...]` | gerencia `SELF_UPDATING` no arquivo de configuração em uso (`add`/`remove` exigem root) |
+
+### Mudanças de comportamento
+
+- **Árvore pela versão do Slackware:** a árvore do SBo sai de
+  `/etc/slackware-version` (`15.0+` → `current`; `15.0` → `15.0`). A pergunta
+  "Qual árvore do SBo usar?" foi removida. `-tree=NOME` continua valendo.
+- **Escolha de pacotes para atualizar:** antes de "Prosseguir", `install`,
+  `upgrade`, `upgrade-all` e os demais comandos que montam plano listam os
+  pacotes que seriam atualizados e deixam escolher (Enter = todos, `n` =
+  nenhum, números ou nomes, como `1 3`). Dependências novas e recompilações
+  continuam no plano.
+- Se o plano só tiver ações já satisfeitas, o slackdep diz "Nada a fazer" em
+  vez de perguntar "Prosseguir com 0 ação(ões)?".
+- O slackpkg `mirrors` não define mais a árvore. `SP_SLACKVER` continua lido
+  para `slackdep config`, mas não é usado na escolha.
+
+### Correções
+
+- **Downgrade de apps que se atualizam sozinhos:** o Obsidian, por exemplo,
+  grava a versão nova em `~/.config/obsidian/obsidian-X.Y.Z.asar`. O slackdep
+  comparava só o pacote instalado, então oferecia voltar para a versão da
+  árvore (1.13.7) enquanto o app rodava 1.15.1. Agora a versão maior gravada
+  pelo app conta como instalada, e a atualização não é oferecida se ela já
+  for igual ou maior que a da árvore.
+
+### Configuração nova
+
+- `SELF_UPDATING` no `slackdep.conf`: `on` (padrão, detecta para todos os
+  pacotes), `off` (desliga) ou uma lista de pacotes (`"obsidian rclone"`).
+  Pelo comando `slackdep self-updating add|remove`.
+
+### Ao atualizar da 0.3.0
+
+- Compare `/etc/slackdep/slackdep.conf` com o `.conf.new`: há `SELF_UPDATING`.
+- Com `TREE=ask` (padrão), o slackdep não pergunta mais a árvore; use
+  `-tree=NOME` ou `TREE=NOME` para forçar outra.
+
 ## 0.3.0 — 2026-11-10
 
 ### Novos comandos
