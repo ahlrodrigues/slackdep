@@ -30,6 +30,7 @@ declare -A LOCAL_SB    # nome -> caminho do SlackBuild no repositório local
 declare -A I_SRC       # nome -> diretório do SlackBuild local (vazio = árvore do SBo)
 declare -A D_REQ       # nome -> dependências declaradas no arquivo .dep
 declare -A D_FILE      # nome -> arquivo .dep usado
+declare -A LIBGONE_T LIBGONE_P LIBHERE LIB_PROV  # check-libs: origem e fornecedor de cada biblioteca
 declare -A I_DEPFILE   # nome -> .dep que originou o I_REQ (pacotes binários)
 declare -A DEP_MISSING # dependência ausente -> quem a requer (depcheck)
 
@@ -2033,8 +2034,147 @@ pkg_broken_libs() {
 	done
 }
 
+# Lista os registros de pacote (em $1, um diretório de logs) que trazem a
+# biblioteca $2: o próprio arquivo ou um nome que comece por "$2." — o link
+# do soname (libfoo.so.1) costuma ser criado pelo doinst.sh e não aparece
+# no FILE LIST, só o arquivo real (libfoo.so.1.2.3).
+logs_with_lib() {
+	local dir=$1 lib=$2 f
+	[ -d "$dir" ] || return 0
+	grep -rlF -- "/$lib" "$dir/" 2>/dev/null | while IFS= read -r f; do
+		awk -v lib="$lib" '
+			{ n = split($0, p, "/"); b = p[n] }
+			b == lib || index(b, lib ".") == 1 { found = 1; exit }
+			END { exit !found }' "$f" && echo "$f"
+	done
+}
+
+# Classifica a biblioteca ausente $2 do pacote instalado $1 (nome completo).
+# Preenche LIB_CLASS e LIB_NOTE:
+#   rebuild  a biblioteca saiu do sistema depois que o pacote foi instalado
+#            (mudou de soname ou a dependência foi removida): recompilar resolve
+#   stays    o pacote já foi compilado/instalado quando ela não existia mais
+#            (ou nunca existiu aqui): recompilar não muda nada. Em geral é um
+#            plugin opcional ou um binário pronto empacotado pelo SlackBuild
+#   path     ela está instalada, mas fora do caminho do ldconfig
+lib_classify() {
+	local pkg=$1 lib=$2 f t best=0 bp="" b inst
+	if [ -z "${LIBHERE[$lib]+x}" ]; then
+		f=$(logs_with_lib "$ROOT/var/log/packages" "$lib" | head -n1)
+		LIBHERE[$lib]=${f##*/}
+		while IFS= read -r f; do
+			t=$(stat -c %Y "$f" 2>/dev/null) || continue
+			[ "$t" -gt "$best" ] && { best=$t; bp=${f##*/}; }
+		done < <(logs_with_lib "$ROOT/var/log/removed_packages" "$lib")
+		LIBGONE_T[$lib]=$best LIBGONE_P[$lib]=$bp
+	fi
+	if [ -n "${LIBHERE[$lib]}" ]; then
+		LIB_CLASS=path
+		LIB_NOTE="existe em ${LIBHERE[$lib]}, fora do caminho do ldconfig"
+		return
+	fi
+	inst=$(stat -c %Y "$ROOT/var/log/packages/$pkg" 2>/dev/null || echo 0)
+	if [ "${LIBGONE_T[$lib]}" -gt "$inst" ]; then
+		LIB_CLASS=rebuild
+		b=${LIBGONE_P[$lib]}; b=${b%-upgraded-*}; b=${b%-removed-*}
+		if [ -n "${INST[${b%-*-*-*}]}" ]; then
+			LIB_NOTE="${b%-*-*-*} mudou de versão (era $b)"
+		else
+			LIB_NOTE="vinha de $b, que foi removido"
+		fi
+	else
+		LIB_CLASS=stays
+		if [ -n "${LIBGONE_P[$lib]}" ]; then
+			b=${LIBGONE_P[$lib]}; b=${b%-upgraded-*}; b=${b%-removed-*}
+			LIB_NOTE="instalado depois que $b saiu: recompilar não resolve"
+		else
+			LIB_NOTE="nunca esteve no sistema: opcional ou binário pronto"
+		fi
+	fi
+}
+
+# CHECKLIBS_IGNORE: "pacote", "biblioteca" ou "pacote:biblioteca" (globs)
+lib_ignored() {
+	local e
+	for e in $CHECKLIBS_IGNORE; do
+		if [[ $e == *:* ]]; then
+			# shellcheck disable=SC2053
+			[[ $1 == ${e%%:*} && $2 == ${e#*:} ]] && return 0
+		else
+			# shellcheck disable=SC2053
+			[[ $1 == $e || $2 == $e ]] && return 0
+		fi
+	done
+	return 1
+}
+
+# Procura quem pode fornecer cada biblioteca ausente ($@). Preenche LIB_PROV:
+#   "bin REPO NOME"  pacote binário de um repositório do slackpkg/slackpkg+,
+#                    achado nas listas de arquivos do "slackpkg update"
+#   "sbo NOME"       SlackBuild cujo nome bate com o da biblioteca (palpite:
+#                    o SBo não publica lista de arquivos)
+lib_providers() {
+	local libs lib f repo out stem s c
+	local dir=${SP_WORKDIR:-/var/lib/slackpkg} files=()
+	[ $# -gt 0 ] || return 0
+	libs=$(printf '%s\n' "$@")
+	# Oficial primeiro (slackware64, patches, extra), depois slackpkg+; testing por último
+	for f in "$dir"/*-filelist.gz; do
+		case "${f##*/}" in SLACKPKGPLUS_*|testing-*) ;; *) [ -r "$f" ] && files+=("$f") ;; esac
+	done
+	for f in "$dir"/SLACKPKGPLUS_*-filelist.gz "$dir"/testing-filelist.gz; do
+		[ -r "$f" ] && files+=("$f")
+	done
+	for f in "${files[@]}"; do
+		repo=${f##*/}; repo=${repo%-filelist.gz}; repo=${repo#SLACKPKGPLUS_}
+		# Cada linha: ./caminho/pacote.txz arquivo1 arquivo2 ...
+		out=$(zcat "$f" 2>/dev/null | awk -v libs="$libs" '
+			BEGIN { n = split(libs, L, "\n") }
+			{
+				for (i = 2; i <= NF; i++) {
+					k = split($i, p, "/"); b = p[k]
+					if (b !~ /\.so/) continue
+					for (j = 1; j <= n; j++)
+						if (!(L[j] in done) && (b == L[j] || index(b, L[j] ".") == 1)) {
+							k = split($1, q, "/"); pk = q[k]
+							sub(/\.t[gblx]z$/, "", pk); sub(/-[^-]*-[^-]*-[^-]*$/, "", pk)
+							print L[j] "\t" pk; done[L[j]] = 1
+						}
+				}
+			}')
+		while IFS=$'\t' read -r lib s; do
+			[ -n "$lib" ] && [ -z "${LIB_PROV[$lib]}" ] && LIB_PROV[$lib]="bin $repo $s"
+		done <<<"$out"
+	done
+	# Palpite no SBo pelo nome: libwebkit2gtk-4.1.so.0 -> webkit2gtk-4.1,
+	# webkit2gtk4.1, libwebkit2gtk-4.1, webkit2gtk
+	sbo_index_quiet || return 0
+	for lib in "$@"; do
+		[ -z "${LIB_PROV[$lib]}" ] || continue
+		stem=${lib%%.so*}; s=${stem#lib}
+		for c in "$s" "${s//-/}" "$stem" "${s%-[0-9]*}" "${s,,}" "${s//_/-}"; do
+			[ -n "$c" ] || continue
+			if [ -n "${I_VER[$c]}" ] || [ -n "${LOCAL_SB[$c]}" ]; then
+				LIB_PROV[$lib]="sbo $c"
+				break
+			fi
+		done
+	done
+}
+
+# Carrega o índice do SBo, se já baixado, sem morrer nem perguntar
+sbo_index_quiet() {
+	local t=$TREE
+	[ -n "$t" ] && [ "$t" != ask ] && [ "$t" != auto ] || t=$(slackware_tree)
+	[ -n "$t" ] && [ -r "$WORKDIR/index/$t" ] || return 1
+	TREE=$t TREEDIR=$WORKDIR/trees/$t INDEX=$WORKDIR/index/$t
+	[ ${#I_VER[@]} -gt 0 ] || load_index
+}
+
 cmd_check_libs() {
-	local n out f lib list=() broken=() i=0
+	local n out f lib list=() i=0 shown ignored=0 found=0
+	local rebuild=() rebuild_bin=() stays=() path=() p bins=() sbos=() noprov=()
+	local -A has stays_libs
 	load_installed
 	load_registry
 	local_scan
@@ -2056,21 +2196,77 @@ cmd_check_libs() {
 		[ -t 2 ] && printf '\r\e[K  %d/%d %s' "$i" "${#list[@]}" "$n" >&2
 		out=$(pkg_broken_libs "${INST[$n]}")
 		[ -n "$out" ] || continue
-		[ -t 2 ] && printf '\r\e[K' >&2
-		broken+=("$n")
-		echo "${c_bld}${INST[$n]}${c_off}"
+		shown=""
+		has=()
 		while IFS=$'\t' read -r f lib; do
-			printf '  %s  %s->%s %s%s%s\n' "$f" "$c_gry" "$c_off" "$c_red" "$lib" "$c_off"
+			if lib_ignored "$n" "$lib"; then
+				ignored=$((ignored + 1))
+				continue
+			fi
+			lib_classify "${INST[$n]}" "$lib"
+			has[$LIB_CLASS]=1
+			[ "$LIB_CLASS" = stays ] && [[ " ${stays_libs[$lib]} " != *" $n "* ]] &&
+				stays_libs[$lib]+="${stays_libs[$lib]:+ }$n"
+			if [ -z "$shown" ]; then
+				[ -t 2 ] && printf '\r\e[K' >&2
+				echo "${c_bld}${INST[$n]}${c_off}"
+				shown=1
+			fi
+			printf '  %s  %s->%s %s%s%s  %s(%s)%s\n' "$f" "$c_gry" "$c_off" \
+				"$c_red" "$lib" "$c_off" "$c_gry" "$LIB_NOTE" "$c_off"
 		done <<<"$out"
+		[ -n "$shown" ] || continue
+		found=1
+		if [ -n "${has[rebuild]}" ]; then
+			is_sbo_installed "$n" && rebuild+=("$n") || rebuild_bin+=("$n")
+		fi
+		[ -n "${has[stays]}" ] && stays+=("$n")
+		[ -n "${has[path]}" ] && path+=("$n")
 	done
 	[ -t 2 ] && printf '\r\e[K' >&2
-	if [ ${#broken[@]} -eq 0 ]; then
+	if [ "$found" = 0 ]; then
 		echo "Nenhuma biblioteca ausente."
+		[ "$ignored" -gt 0 ] && echo "($ignored ignorada(s) por CHECKLIBS_IGNORE)"
 		return
 	fi
 	echo
-	echo "${#broken[@]} pacote(s) com bibliotecas ausentes. Para recompilar os que vêm do SBo:"
-	echo "  slackdep reinstall ${broken[*]}"
+	if [ ${#rebuild[@]} -gt 0 ]; then
+		echo "Bibliotecas que saíram do sistema depois da instalação. Recompilar resolve:"
+		echo "  slackdep reinstall ${rebuild[*]}"
+	fi
+	if [ ${#rebuild_bin[@]} -gt 0 ]; then
+		echo "Pacotes fora do SBo afetados (reinstale a versão nova pelo slackpkg):"
+		echo "  ${rebuild_bin[*]}"
+	fi
+	if [ ${#path[@]} -gt 0 ]; then
+		echo "Bibliotecas instaladas fora do caminho do ldconfig (confira /etc/ld.so.conf e rode ldconfig):"
+		echo "  ${path[*]}"
+	fi
+	if [ ${#stays[@]} -gt 0 ]; then
+		echo "Recompilar NÃO resolve (o pacote já foi instalado sem a biblioteca;"
+		echo "em geral um plugin opcional ou um binário pronto que o SlackBuild empacota):"
+		echo "  ${stays[*]}"
+		echo
+		echo "Quem pode fornecer as bibliotecas (instale só se precisar do recurso):"
+		lib_providers $(printf '%s\n' "${!stays_libs[@]}" | sort)
+		for lib in $(printf '%s\n' "${!stays_libs[@]}" | sort); do
+			read -r -a p <<<"${LIB_PROV[$lib]}"
+			case "${p[0]}" in
+				bin) printf '  %-28s %s(%s)%s  %s%s%s, binário no repositório %s\n' "$lib" "$c_gry" "${stays_libs[$lib]}" "$c_off" "$c_grn" "${p[2]}" "$c_off" "${p[1]}"
+				     [[ " ${bins[*]} " == *" ${p[2]} "* ]] || bins+=("${p[2]}") ;;
+				sbo) printf '  %-28s %s(%s)%s  %s%s%s, SlackBuild do SBo (palpite pelo nome)\n' "$lib" "$c_gry" "${stays_libs[$lib]}" "$c_off" "$c_yel" "${p[1]}" "$c_off"
+				     [[ " ${sbos[*]} " == *" ${p[1]} "* ]] || sbos+=("${p[1]}") ;;
+				*)   printf '  %-28s %s(%s)%s  não encontrada nos repositórios do slackpkg nem no SBo\n' "$lib" "$c_gry" "${stays_libs[$lib]}" "$c_off"
+				     noprov+=("$lib") ;;
+			esac
+		done
+		[ ${#bins[@]} -gt 0 ] && echo "  slackpkg install ${bins[*]}"
+		[ ${#sbos[@]} -gt 0 ] && echo "  slackdep install ${sbos[*]}   (confira com: slackdep info ${sbos[0]})"
+		[ ${#noprov[@]} -gt 0 ] && [ ! -e "${SP_WORKDIR:-/var/lib/slackpkg}/slackware64-filelist.gz" ] &&
+			echo "  (sem as listas de arquivos do slackpkg; rode \"slackpkg update\" para buscar nos binários)"
+		echo "Ou silencie o aviso com CHECKLIBS_IGNORE em slackdep.conf (ex.: \"${stays[0]}\")."
+	fi
+	[ "$ignored" -gt 0 ] && echo "($ignored ignorada(s) por CHECKLIBS_IGNORE)"
 	EXIT_CODE=100
 }
 

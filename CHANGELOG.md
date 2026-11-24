@@ -1,5 +1,26 @@
 # Histórico de mudanças
 
+## 0.4.1 — 2026-11-24
+
+### Correções
+
+- **`check-libs` sugeria recompilar sem que isso resolvesse:** quando o
+  pacote já foi compilado sem a biblioteca (plugin opcional, ou binário pronto
+  que o SlackBuild só reempacota, como o `vscodium`), o `slackdep reinstall`
+  gerava o mesmo pacote e o aviso continuava. Agora cada biblioteca ausente é
+  classificada pelos registros de `/var/log/packages` e
+  `/var/log/removed_packages`:
+  - saiu do sistema **depois** da instalação do pacote (soname novo,
+    dependência removida) → sugere `slackdep reinstall`;
+  - o pacote foi instalado quando ela já não existia, ou ela nunca esteve no
+    sistema → avisa que recompilar não resolve;
+  - está instalada, mas fora do caminho do ldconfig → aponta o pacote dono.
+- `check-libs` indica quem pode fornecer a biblioteca que falta: um binário
+  nas listas de arquivos do slackpkg/slackpkg+ (`slackpkg install`) ou, por
+  palpite pelo nome, um SlackBuild do SBo (`slackdep install`).
+- Nova opção `CHECKLIBS_IGNORE` (`pacote`, `biblioteca` ou
+  `pacote:biblioteca`, com globs) para silenciar avisos que não têm solução.
+
 ## 0.4.0 — 2026-11-17
 
 ### Novos comandos

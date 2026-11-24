@@ -16,7 +16,7 @@
 # (at your option) any later version.
 #
 
-VERSION=0.4.0
+VERSION=0.4.1
 PATH=/bin:/usr/bin:/sbin:/usr/sbin
 export LC_COLLATE=C
 

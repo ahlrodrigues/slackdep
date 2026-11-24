@@ -737,6 +737,39 @@ e lista o que ficou `not found`. Bibliotecas que o próprio pacote traz são
 ignoradas. Sai com código 100 se achar algo. O plugin roda essa checagem
 depois de um `slackpkg upgrade-all` que tenha atualizado binários.
 
+Recompilar só resolve quando a biblioteca existia ao compilar o pacote. Por
+isso cada biblioteca ausente é classificada pelos registros de
+`/var/log/packages` e `/var/log/removed_packages`:
+
+| Situação | O que o `check-libs` sugere |
+|---|---|
+| saiu do sistema depois que o pacote foi instalado (soname novo, dependência removida) | `slackdep reinstall pacote` |
+| o pacote foi instalado quando ela já não existia, ou ela nunca esteve no sistema | nada a recompilar: em geral é plugin opcional ou binário pronto empacotado pelo SlackBuild; instale quem fornece a biblioteca se precisar do recurso |
+| está instalada, mas fora do caminho do ldconfig | conferir `/etc/ld.so.conf` e rodar `ldconfig` |
+
+Quando recompilar não resolve, o `check-libs` procura quem pode fornecer a
+biblioteca e mostra o comando de instalação:
+
+1. **Binário** nas listas de arquivos que o `slackpkg update` baixa
+   (`/var/lib/slackpkg/*-filelist.gz`): repositório oficial primeiro, depois
+   os do slackpkg+, e `testing` por último → `slackpkg install pacote`.
+2. **SBo** pelo nome da biblioteca (`libwebkit2gtk-4.1.so.0` →
+   `webkit2gtk-4.1`, `webkit2gtk4.1`, ...) → `slackdep install pacote`. É um
+   palpite, porque o SBo não publica lista de arquivos: confira com
+   `slackdep info`.
+
+Nada é instalado automaticamente: em geral a biblioteca só serve a um recurso
+opcional, e o pacote que a fornece pode ser grande (o `webkit2gtk4.1`, por
+exemplo, leva horas para compilar).
+
+Avisos sem solução podem ser silenciados com `CHECKLIBS_IGNORE` no
+`slackdep.conf`: itens `pacote`, `biblioteca` ou `pacote:biblioteca`,
+separados por espaço e aceitando globs:
+
+```bash
+CHECKLIBS_IGNORE="vscodium obs-studio:libluajit-5.1.so.2"
+```
+
 ---
 
 ## Versão do próprio slackdep
