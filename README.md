@@ -70,6 +70,7 @@ Prosseguir com 29 ação(ões)? (S/n)
 - [Versão upstream e bump](#versão-upstream-e-bump)
 - [Arquivos .dep](#arquivos-dep)
 - [Bibliotecas ausentes (check-libs)](#bibliotecas-ausentes-check-libs)
+- [Apps flatpak (Flathub)](#apps-flatpak-flathub)
 - [Versão do próprio slackdep](#versão-do-próprio-slackdep)
 - [Arquivos](#arquivos)
 - [Estrutura do código](#estrutura-do-código)
@@ -326,7 +327,7 @@ o slackpkg não tem:
 | `reinstall pacote...` | recompila e reinstala |
 | `upgrade pacote...` | atualiza pacotes `_SBo` instalados |
 | `upgrade-all` | atualiza os `_SBo` desatualizados; antes da confirmação, você escolhe quais (Enter = todos, `n` = nenhum, números ou nomes) |
-| `check-updates` | lista atualizações (sai com código 100 se houver, como o slackpkg) e avisa de versão nova do próprio slackdep |
+| `check-updates` | lista atualizações, inclusive os apps flatpak do sistema (sai com código 100 se houver, como o slackpkg) e avisa de versão nova do próprio slackdep |
 | `check-libs [pacote...\|all]` | roda o `ldd` nos pacotes `_SBo` e aponta bibliotecas ausentes |
 | `depcheck [pacote...]` | confere as dependências dos pacotes que têm arquivo `.dep` |
 | `depfix [pacote...]` | instala as dependências ausentes apontadas pelos `.dep` |
@@ -344,6 +345,7 @@ o slackpkg não tem:
 | `check-upstream [pacote...\|all]` | compara instalado, SlackBuild e a versão publicada pelo autor |
 | `bump pacote [versão]` | leva um SlackBuild local para a versão nova |
 | `self-updating [list\|on\|off\|add pacote...\|remove pacote...]` | gerencia `SELF_UPDATING`: apps que se atualizam sozinhos (`add`/`remove` exigem root) |
+| `flatpak search\|info\|install\|remove\|update\|list\|apply` | apps do Flathub no flatpak do sistema (veja [Apps flatpak](#apps-flatpak-flathub)) |
 | `version` | versão instalada e se há versão nova publicada |
 | `config` | configurações em uso e o que foi lido do slackpkg |
 
@@ -772,6 +774,49 @@ CHECKLIBS_IGNORE="vscodium obs-studio:libluajit-5.1.so.2"
 
 ---
 
+## Apps flatpak (Flathub)
+
+O slackdep também gerencia apps do Flathub instalados no flatpak do sistema
+(`/var/lib/flatpak`), como o Steam. Ele **não resolve dependências desses
+apps**: o próprio flatpak instala os runtimes. O comando só repassa as ações
+para o `flatpak`, garante o remote `flathub` e registra cada ação em
+`/var/lib/slackdep/logs/flatpak.log`. Essas ações não entram no `history`, então
+o `undo` continua desfazendo só pacotes Slackware.
+
+| Comando | O que faz |
+|---|---|
+| `flatpak search termo` | procura no Flathub |
+| `flatpak info app` | versão, download e runtime no remote |
+| `flatpak install app...` | instala no sistema; adiciona o remote `flathub` se faltar |
+| `flatpak remove app...` | remove do sistema |
+| `flatpak update [app...]` | atualiza os apps do sistema |
+| `flatpak list` | apps instalados no sistema |
+| `flatpak apply` | instala os apps de `/etc/slackdep/flatpak.list` que faltam |
+
+`install`, `remove`, `update` e `apply` exigem root, exceto na simulação
+(`-dry_run=on`), que só mostra o plano:
+
+```bash
+slackdep flatpak install com.valvesoftware.Steam -dry_run=on
+sudo slackdep flatpak install com.valvesoftware.Steam
+slackdep flatpak update -dry_run=on
+```
+
+Para reproduzir a configuração em outra máquina, liste os IDs em
+`/etc/slackdep/flatpak.list`, um por linha (`#` comenta):
+
+```
+# apps do sistema
+com.valvesoftware.Steam
+```
+
+e rode `sudo slackdep flatpak apply`.
+
+O `check-updates` lista os apps flatpak com atualização pendente depois dos
+SlackBuilds, com a versão instalada e a disponível.
+
+---
+
 ## Versão do próprio slackdep
 
 `slackdep version` e `slackdep check-updates` avisam quando existe versão
@@ -796,6 +841,8 @@ ignorada em silêncio no `check-updates`.
 | `/etc/slackdep/aliases` | aliases de dependências |
 | `/etc/slackdep/upstream` | origem da versão upstream de cada pacote |
 | `/etc/slackdep/buildopts` | opções de compilação por pacote |
+| `/etc/slackdep/flatpak.list` | apps flatpak que `flatpak apply` instala |
+| `/var/lib/slackdep/logs/flatpak.log` | ações feitas com `flatpak install/remove/update/apply` |
 | `/var/lib/slackdep/resume` | plano pendente após uma falha |
 | `/var/lib/slackdep/history` | histórico de transações |
 | `/var/lib/slackdep/trees/<árvore>/` | clone raso da árvore |
@@ -825,6 +872,7 @@ WORKDIR=~/.cache/slackdep CACHEDIR=~/.cache/slackdep/cache ./slackdep update
 | `slackdep` | linha de comando e despacho (`/usr/sbin`) |
 | `00slackdep.sh` | plugin do slackpkg (`/usr/libexec/slackpkg/functions.d`) |
 | `core-functions.sh` | toda a lógica (`/usr/libexec/slackdep`) |
+| `flatpak-functions.sh` | comando `flatpak` e checagem de atualizações flatpak (`/usr/libexec/slackdep`) |
 | `index.awk` | gera o índice a partir dos `.info`, `slack-desc` e `BUILD=` |
 | `slackdep.conf` | configuração padrão |
 | `aliases` | nomes de dependências que diferem entre o SBo e o Slackware |
@@ -853,6 +901,8 @@ comandos → integração com o slackpkg.
 - A recompilação de dependentes considera só dependentes diretos.
 - `REQUIRES` é a única fonte de dependências; dependências só de runtime não
   declaradas pelo mantenedor do SlackBuild não são vistas.
+- Apps flatpak ficam fora da resolução de dependências do slackdep: quem
+  resolve os runtimes é o próprio flatpak.
 - O template do slackpkg não guarda a árvore do SBo: o `install-template`
   usa a árvore configurada no momento.
 

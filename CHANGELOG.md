@@ -1,5 +1,29 @@
 # Histórico de mudanças
 
+## 0.5.0 — 2026-11-25
+
+### Novos comandos
+
+| Comando | Para quê |
+|---|---|
+| `flatpak search\|info\|install\|remove\|update\|list\|apply` | apps do Flathub no flatpak do sistema (`/var/lib/flatpak`); `install` adiciona o remote `flathub` se faltar; `apply` instala os apps de `/etc/slackdep/flatpak.list` que faltam |
+
+- `check-updates` lista também os apps flatpak do sistema com atualização
+  pendente, e sai com código 100 quando há qualquer atualização.
+
+### Correções
+
+- Uma dependência que o slackpkg já tinha como binário, mas mais antigo que o
+  SBo, era instalada do binário. Agora o binário só vale se não estiver atrás
+  da árvore; senão o slackdep compila do SBo.
+- Pacotes de terceiros (com tag, como `1alien`) instalados numa versão anterior
+  à da árvore apareciam como `[instalado]`. Agora a versão é comparada e eles
+  aparecem como `atualizar`.
+- O plano mostra as dependências já satisfeitas como `[instalado]`, com o
+  pacote que as satisfaz. Antes elas sumiam do plano.
+- Atualizações que você não escolhe em `upgrade-all`/`install` aparecem como
+  `[mantido]`, não como `[instalado]`, e não contam como ação.
+
 ## 0.4.1 — 2026-11-24
 
 ### Correções

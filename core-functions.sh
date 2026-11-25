@@ -22,6 +22,7 @@ declare -A I_VER I_BLD I_LOC I_REQ I_DL I_MD5 I_DL64 I_MD564 I_DESC
 # Estado do sistema
 declare -A INST        # nome -> nome completo do pacote instalado
 declare -A BIN         # nome -> repositório do slackpkg que tem o binário
+declare -A BIN_VER     # nome -> versão do binário no slackpkg (pkglist)
 declare -A REG_REASON  # nome -> explicit | dep
 declare -A REG_TREE    # nome -> árvore usada na compilação
 
@@ -263,6 +264,8 @@ Comandos:
   config                 configurações em uso e o que foi lido do slackpkg
   self-updating [list|on|off|add p...|remove p...]
                          apps que se atualizam sozinhos (SELF_UPDATING)
+  flatpak sub...         apps do Flathub pelo flatpak do sistema
+                         (search, info, install, remove, update, list, apply)
   help                   ajuda completa
 EOF
 }
@@ -503,13 +506,15 @@ load_installed() {
 
 # Pacotes disponíveis como binário nos repositórios do slackpkg/slackpkg+
 load_binaries() {
-	local repo n rest
-	BIN=()
+	local repo n ver rest
+	BIN=(); BIN_VER=()
 	[ "$USE_BINARY" = on ] && [ -r "$SLACKPKG_PKGLIST" ] || return 0
-	while read -r repo n rest; do
+	# Formato do pkglist: repositório nome versão arquitetura build ...
+	while read -r repo n ver rest; do
 		case "$repo" in SBO_*|local) continue ;; esac
 		[ -n "${BIN[$n]}" ] && continue
 		BIN[$n]=${repo#SLACKPKGPLUS_}
+		BIN_VER[$n]=$ver
 	done < "$SLACKPKG_PKGLIST"
 }
 
@@ -838,7 +843,9 @@ is_outdated() {
 	[ -n "${INST[$n]}" ] && [ -n "${I_VER[$n]}" ] || return 1
 	[ "${I_VER[$n]}" != "$UNKNOWN_VER" ] || return 1
 	pkg_split "${INST[$n]}"
-	is_managed "$n" || return 1
+	# Pacote _SBo, ou de terceiros (tag, como 1alien): comparar a versão com a
+	# árvore. Pacote oficial do Slackware (sem tag) não é comparado.
+	is_managed "$n" || [ -n "$P_TAG" ] || return 1
 	# App que se atualiza sozinho já está mais novo que a árvore: não é "atrás"
 	if self_updating_on "$n"; then
 		local sv
@@ -897,12 +904,23 @@ status_box() {
 #   reinstall  recompilar e reinstalar (comando reinstall)
 #   rebuild    recompilar porque uma dependência foi atualizada (FORCE_REBUILD)
 #   bin        dependência disponível como binário no slackpkg
-#   ok         já satisfeito, nada a fazer
+#   ok         já satisfeito, nada a fazer (aparece no plano como [instalado])
+#   skip       atualização disponível que o usuário não escolheu (select_upgrades)
 #   missing    não existe na árvore nem nos repositórios binários
 #
 # "Alvo" é o que foi pedido na linha de comando (IS_TARGET). Vale o
 # IS_TARGET, e não a forma como a resolução chegou ao pacote: um alvo que
 # também é dependência de outro alvo continua sendo atualizado.
+
+# O binário do slackpkg serve se não estiver atrás da árvore do SBo. Sem versão
+# do SBo (ou sem versão no pkglist), confia no binário, como antes.
+bin_usable() {
+	local n=$1
+	[ -n "${BIN[$n]}" ] || return 1
+	[ -n "${I_VER[$n]}" ] && [ "${I_VER[$n]}" != "$UNKNOWN_VER" ] || return 0
+	[ -n "${BIN_VER[$n]}" ] || return 0
+	! ver_gt "${I_VER[$n]}" "${BIN_VER[$n]}"
+}
 
 plan_action() {
 	local n=$1 t=0
@@ -917,7 +935,7 @@ plan_action() {
 		else
 			ACTION[$n]=ok
 		fi
-	elif [ -n "${I_VER[$n]}" ] && { [ "$t" = 1 ] || [ "$USE_BINARY" != on ] || [ -z "${BIN[$n]}" ]; }; then
+	elif [ -n "${I_VER[$n]}" ] && { [ "$t" = 1 ] || [ "$USE_BINARY" != on ] || ! bin_usable "$n"; }; then
 		ACTION[$n]=build
 	elif [ "$USE_BINARY" = on ] && [ -n "${BIN[$n]}" ]; then
 		ACTION[$n]=bin
@@ -1109,7 +1127,7 @@ select_upgrades() {
 	case "$ans" in
 		"" | todos | all | s | sim | y | yes) return 0 ;;
 	esac
-	for n in "${cands[@]}"; do ACTION[$n]=ok; done
+	for n in "${cands[@]}"; do ACTION[$n]=skip; done
 	if [ "$ans" != n ] && [ "$ans" != nenhum ] && [ "$ans" != none ] && [ "$ans" != no ]; then
 		for pick in $ans; do
 			if [[ $pick =~ ^[0-9]+$ ]]; then
@@ -1142,13 +1160,18 @@ show_plan() {
 			rebuild)   txt="recompilar"; clr=$c_yel
 			           detail="$PKG_LABEL  ${c_gry}(depende de ${REBUILD_WHY[$n]})${c_off}" ;;
 			bin)       txt="binario";   clr=$c_cyn; detail="$n  (repositório ${BIN[$n]}, via slackpkg)" ;;
+			ok)        txt="instalado"; clr=$c_grn
+			           detail="$n  ${c_gry}(já instalado: ${INST[$n]}${ALIAS_FROM[$n]:+; pedido como ${ALIAS_FROM[$n]}})${c_off}" ;;
+			skip)      txt="mantido";   clr=$c_gry
+			           detail="$n  ${c_gry}(${INST[$n]}; atualização disponível não escolhida)${c_off}" ;;
 			*) continue ;;
 		esac
 		role=""
 		[ -n "${IS_TARGET[$n]}" ] || [ "${ACTION[$n]}" = rebuild ] || role="  ${c_gry}(dependência)${c_off}"
-		[ "${ACTION[$n]}" != bin ] && [ -n "${BUILDOPTS[$n]}" ] && role+="  ${c_gry}[${BUILDOPTS[$n]}]${c_off}"
+		case "${ACTION[$n]}" in bin|ok|skip) ;; *) [ -n "${BUILDOPTS[$n]}" ] && role+="  ${c_gry}[${BUILDOPTS[$n]}]${c_off}" ;; esac
 		printf '  [%s%-10s%s] %s%s\n' "$clr" "$txt" "$c_off" "$detail" "$role"
-		PLAN_COUNT=$((PLAN_COUNT + 1))
+		# "instalado" e "mantido" não são ações: não entram na contagem
+		case "${ACTION[$n]}" in ok|skip) ;; *) PLAN_COUNT=$((PLAN_COUNT + 1)) ;; esac
 	done
 }
 
@@ -1685,6 +1708,10 @@ cmd_check_updates() {
 				printf '  %s\n' "$n"
 			fi
 		done
+	fi
+	flatpak_check_updates
+	if [ "${FLATPAK_UPDATES:-0}" -gt 0 ] && [ "$EXIT_CODE" = 0 ]; then
+		EXIT_CODE=100
 	fi
 	self_check quiet
 }

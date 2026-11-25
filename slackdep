@@ -16,7 +16,7 @@
 # (at your option) any later version.
 #
 
-VERSION=0.4.1
+VERSION=0.5.0
 PATH=/bin:/usr/bin:/sbin:/usr/sbin
 export LC_COLLATE=C
 
@@ -34,6 +34,7 @@ else
 fi
 
 . "$LIBDIR/core-functions.sh"
+. "$LIBDIR/flatpak-functions.sh"
 
 load_config
 
@@ -83,7 +84,7 @@ case "$CMD" in
 	help|version|update|trees|search|info|deps|rdeps|install|reinstall|\
 	upgrade|upgrade-all|check-updates|remove|orphans|download|mark|clean-cache|\
 	check-libs|depcheck|depfix|config|check-upstream|bump|resume|history|undo|\
-	generate-template|install-template|remove-template|self-updating|_route) ;;
+	generate-template|install-template|remove-template|self-updating|_route|flatpak) ;;
 	*) die "Comando desconhecido: $CMD (veja: slackdep help)" ;;
 esac
 
@@ -124,6 +125,7 @@ case "$CMD" in
 	clean-cache)   cmd_clean_cache "${ARGS[@]}" ;;
 	self-updating) cmd_self_updating ;;
 	_route)        need_args 1; cmd_route "${ARGS[@]}" ;;
+		flatpak)       cmd_flatpak "${ARGS[@]}" ;;
 esac
 
 cleanup "${EXIT_CODE:-0}"
