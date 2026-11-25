@@ -299,6 +299,8 @@ Arquivos:
   $WORKDIR/deps/    arquivos .dep baixados dos repositórios do slackpkg+
   $WORKDIR/history  histórico de transações (history, undo)
   $LOGDIR/    logs de compilação
+  $LOGDIR/flatpak.log  ações do flatpak (install, remove, update)
+  $CONF/flatpak.list   apps que "slackdep flatpak apply" instala
   $CACHEDIR/  fontes e pacotes gerados
 EOF
 }
