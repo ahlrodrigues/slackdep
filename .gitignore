@@ -1,3 +1,6 @@
 # testes locais
 .cache/
 *.t?z
+.claude/settings.local.json
+__pycache__/
+*.pyc

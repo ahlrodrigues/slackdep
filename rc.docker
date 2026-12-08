@@ -1,0 +1,89 @@
+#!/bin/sh
+# /etc/rc.d/rc.docker
+# Controle do daemon Docker (pacote docker do espelho local, binários oficiais).
+#
+# Uso: rc.docker {start|stop|restart|status}
+#
+# Carrega os módulos necessários antes de subir o dockerd e grava o PID
+# em /var/run/docker.pid, para o stop e o status funcionarem.
+
+DOCKERD=/usr/bin/dockerd
+PIDFILE=/var/run/docker.pid
+LOGFILE=/var/log/docker.log
+DATA_ROOT=/var/lib/docker
+
+# Módulos que o Docker usa (overlay para o snapshotter, bridge/veth para a rede).
+# Falhas aqui não são fatais: o dockerd reporta o que faltar.
+load_modules() {
+    for mod in overlay br_netfilter veth; do
+        /sbin/modprobe "$mod" 2>/dev/null
+    done
+}
+
+is_running() {
+    [ -f "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null
+}
+
+start() {
+    if [ ! -x "$DOCKERD" ]; then
+        echo "rc.docker: $DOCKERD não encontrado." >&2
+        exit 1
+    fi
+    if is_running; then
+        echo "rc.docker: dockerd já está rodando (pid $(cat "$PIDFILE"))."
+        return 0
+    fi
+    load_modules
+    echo "Iniciando dockerd..."
+    nohup "$DOCKERD" --data-root "$DATA_ROOT" --pidfile "$PIDFILE" \
+        >> "$LOGFILE" 2>&1 &
+    sleep 2
+    if is_running; then
+        echo "dockerd iniciado (pid $(cat "$PIDFILE")). Log: $LOGFILE"
+    else
+        echo "rc.docker: dockerd não subiu. Veja $LOGFILE." >&2
+        exit 1
+    fi
+}
+
+stop() {
+    if ! is_running; then
+        echo "rc.docker: dockerd não está rodando."
+        rm -f "$PIDFILE"
+        return 0
+    fi
+    echo "Parando dockerd..."
+    kill -TERM "$(cat "$PIDFILE")"
+    # Espera até 30s pelo encerramento limpo dos contêineres.
+    i=0
+    while is_running && [ "$i" -lt 30 ]; do
+        sleep 1
+        i=$((i + 1))
+    done
+    if is_running; then
+        echo "rc.docker: dockerd não encerrou em 30s; forçando." >&2
+        kill -KILL "$(cat "$PIDFILE")"
+    fi
+    rm -f "$PIDFILE"
+    echo "dockerd parado."
+}
+
+status() {
+    if is_running; then
+        echo "dockerd rodando (pid $(cat "$PIDFILE"))."
+    else
+        echo "dockerd parado."
+        return 1
+    fi
+}
+
+case "$1" in
+    start)   start ;;
+    stop)    stop ;;
+    restart) stop; start ;;
+    status)  status ;;
+    *)
+        echo "Uso: $0 {start|stop|restart|status}" >&2
+        exit 1
+        ;;
+esac
