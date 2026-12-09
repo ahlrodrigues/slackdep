@@ -437,8 +437,8 @@ load_index() {
 local_scan() {
 	local repos=() repo sb dir n
 	LOCAL_SB=()
-	[ -n "$LOCALREPO" ] || return 0
-	IFS=: read -ra repos <<<"$LOCALREPO"
+	# Sem LOCALREPO, usa $WORKDIR/local (criado pela escolha de versão upstream)
+	IFS=: read -ra repos <<<"${LOCALREPO:-$WORKDIR/local}"
 	for repo in "${repos[@]}"; do
 		[ -d "$repo" ] || continue
 		for sb in "$repo"/*/*.SlackBuild "$repo"/*/*/*.SlackBuild; do
@@ -1627,6 +1627,7 @@ cmd_install() {
 	done
 	resolve_targets "${targets[@]}"
 	check_missing
+	upstream_offer
 	offer_rebuild_rdeps
 	check_missing
 	echo "Plano (árvore $TREE):"
@@ -1730,6 +1731,7 @@ cmd_upgrade_all() {
 	fi
 	resolve_targets "${OUTDATED[@]}"
 	check_missing
+	upstream_offer
 	offer_rebuild_rdeps
 	check_missing
 	echo "Plano (árvore $TREE):"
@@ -3013,6 +3015,69 @@ cmd_bump() {
 	else
 		echo "Pronto. Para compilar e instalar: slackdep install $n"
 	fi
+}
+
+# Escolha da versão upstream (ver SPEC.md). Pacotes que serão compilados do
+# SBo e cuja versão upstream é mais nova: pergunta se o usuário quer a versão
+# upstream. Padrão: manter a versão do SlackBuilds.org.
+upstream_offer() {
+	local n src upver
+	local -A upver_of=() src_of=()
+	local cands=()
+	load_upstream
+	for n in "${ORDER[@]}"; do
+		case "${ACTION[$n]}" in build|upgrade|reinstall|rebuild) ;; *) continue ;; esac
+		[ -n "${I_VER[$n]}" ] && [ "${I_VER[$n]}" != "$UNKNOWN_VER" ] || continue
+		upstream_latest "$n" || continue
+		[ -n "$UP_VER" ] && ver_gt "$UP_VER" "${I_VER[$n]}" || continue
+		cands+=("$n")
+		upver_of[$n]=$UP_VER
+		src_of[$n]=$UP_SRC
+	done
+	[ ${#cands[@]} -gt 0 ] || return 0
+
+	echo
+	echo "Versões upstream mais novas que as do SlackBuilds.org:"
+	for n in "${cands[@]}"; do
+		printf '  %-22s SBo %-12s upstream %-12s (%s)\n' "$n" "${I_VER[$n]}" "${upver_of[$n]}" "${src_of[$n]}"
+	done
+	if [ "$DRY_RUN" = on ]; then
+		echo "Simulação: a escolha seria pedida aqui. Padrão: manter a versão do SlackBuilds.org."
+		return 0
+	fi
+
+	local upgraded=0
+	for n in "${cands[@]}"; do
+		if ask "$n: usar a versão upstream ${upver_of[$n]} em vez de ${I_VER[$n]} (SlackBuilds.org)?" n; then
+			upstream_apply "$n" "${upver_of[$n]}" && upgraded=1
+		else
+			echo "  $n: mantendo ${I_VER[$n]} (SlackBuilds.org)."
+		fi
+	done
+	if [ "$upgraded" = 1 ]; then
+		load_state
+		replan
+	fi
+}
+
+# Copia o SlackBuild do SBo para o repositório local (se ainda não estiver lá)
+# e leva a cópia para a versão upstream com cmd_bump.
+upstream_apply() {
+	local n=$1 ver=$2 repo src dest
+	if [ -z "${LOCAL_SB[$n]}" ]; then
+		src=$TREEDIR/${I_LOC[$n]}
+		# Nunca copiar um caminho vazio ou que não seja o SlackBuild do pacote
+		[ -n "${I_LOC[$n]}" ] && [ -f "$src/$n.SlackBuild" ] ||
+			{ warn "SlackBuild de $n não encontrado na árvore: $src"; return 1; }
+		repo=${LOCALREPO%%:*}
+		repo=${repo:-$WORKDIR/local}
+		dest=$repo/${I_LOC[$n]}
+		mkdir -p "$dest" || { warn "Não consegui criar $dest"; return 1; }
+		cp -a "$src/." "$dest/" || { warn "Não consegui copiar $src para $dest"; return 1; }
+		info "SlackBuild de $n copiado para $dest"
+		load_state
+	fi
+	cmd_bump "$n" "$ver"
 }
 
 #------------------------------------------------------------------------

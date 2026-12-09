@@ -34,6 +34,12 @@
 ### Docker
 - **Status:** o espelho local foi removido do repositório na 0.6.0. O retorno, se houver, será como módulo, com regras próprias a definir em nova seção deste arquivo.
 
+### Versão upstream mais nova
+- Em `install`, `reinstall`, `upgrade` e `upgrade-all`, cada pacote que será compilado do SlackBuilds.org e cuja versão upstream é mais nova recebe a pergunta.
+- Padrão: manter a versão do SlackBuilds.org (Enter).
+- Se o usuário escolher a upstream: o SlackBuild é copiado para o repositório local (`LOCALREPO` ou `$WORKDIR/local`) e levado à versão nova com `bump`, que baixa o fonte e calcula o MD5. O pacote é então compilado a partir da cópia local.
+- Com `-dry_run=on`, mostra a diferença sem perguntar nem alterar nada.
+
 ### Fontes de pacotes
 - **Ponce** e **Alien Bob** são árvores de SlackBuilds, tratadas do mesmo jeito que a do SBo: entram pela configuração e não são módulos. O SlackBuilds.org continua como padrão.
 - Ainda não confirmado: se os scripts do Alien Bob (ex.: `flatpak.SlackBuild`) trazem `.info` e `.dep` no formato do SlackBuilds.org. Se não trouxerem, será preciso um adaptador para essa fonte.

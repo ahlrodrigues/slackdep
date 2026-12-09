@@ -2,6 +2,14 @@
 
 ## Não lançado
 
+- Versão upstream mais nova que a do SlackBuilds.org: `install`, `reinstall`,
+  `upgrade` e `upgrade-all` perguntam, para cada pacote que será compilado do
+  SBo, se você quer a versão upstream. O padrão (Enter) é manter a versão do
+  SlackBuilds.org. Se escolher a upstream, o SlackBuild é copiado para
+  `$WORKDIR/local` (ou `LOCALREPO`) e levado à versão nova com `bump`
+  (baixa o fonte e calcula o MD5). Com `-dry_run=on`, só mostra a diferença.
+- Corrigido: `$WORKDIR/local` passa a ser lido pelo repositório local mesmo com
+  `LOCALREPO` vazio.
 - Após `module install`, o slackdep mostra o comando para instalar as
   dependências do módulo (`REQUIRES` no `module.info`) que ainda não estão no
   sistema. Ex.: `slackdep install flatpak`.
