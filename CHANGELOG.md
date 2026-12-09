@@ -12,6 +12,9 @@
   instalados pelo slackpkg, pacotes compilados e instalados (com a origem,
   SlackBuild local ou SBo, e se foram pedidos ou são dependências) e pacotes
   recompilados.
+- Módulo flatpak 0.1.2: `search` e `info` adicionam o remote `flathub` sozinhos
+  quando rodados como root (sem root, mostram como fazer); `list` avisa quando não
+  há apps instalados.
 - Corrigido: `$WORKDIR/local` passa a ser lido pelo repositório local mesmo com
   `LOCALREPO` vazio.
 - Após `module install`, o slackdep mostra o comando para instalar as
