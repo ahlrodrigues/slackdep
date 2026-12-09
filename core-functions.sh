@@ -264,8 +264,6 @@ Comandos:
   config                 configurações em uso e o que foi lido do slackpkg
   self-updating [list|on|off|add p...|remove p...]
                          apps que se atualizam sozinhos (SELF_UPDATING)
-  flatpak sub...         apps do Flathub pelo flatpak do sistema
-                         (search, info, install, remove, update, list, apply)
   help                   ajuda completa
 EOF
 }
@@ -299,8 +297,6 @@ Arquivos:
   $WORKDIR/deps/    arquivos .dep baixados dos repositórios do slackpkg+
   $WORKDIR/history  histórico de transações (history, undo)
   $LOGDIR/    logs de compilação
-  $LOGDIR/flatpak.log  ações do flatpak (install, remove, update)
-  $CONF/flatpak.list   apps que "slackdep flatpak apply" instala
   $CACHEDIR/  fontes e pacotes gerados
 EOF
 }
@@ -1710,10 +1706,6 @@ cmd_check_updates() {
 				printf '  %s\n' "$n"
 			fi
 		done
-	fi
-	flatpak_check_updates
-	if [ "${FLATPAK_UPDATES:-0}" -gt 0 ] && [ "$EXIT_CODE" = 0 ]; then
-		EXIT_CODE=100
 	fi
 	self_check quiet
 }

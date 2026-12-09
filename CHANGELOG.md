@@ -1,5 +1,27 @@
 # Histórico de mudanças
 
+## 0.6.0 — 2026-12-09
+
+### Remoções
+
+- **Apps flatpak (Flathub) saem do slackdep.** As regras do SlackBuilds.org não
+  aceitam scripts que distribuem ou instalam binários pré-compilados como
+  parte do pacote, então o comando `flatpak`, a checagem de atualizações
+  flatpak no `check-updates` e o `flatpak-functions.sh` foram removidos. A
+  integração volta como módulo, quando a distribuição de módulos existir (ver
+  `SPEC.md`). Quem usava `flatpak.list` pode manter o arquivo; ele não é mais
+  lido.
+- **Espelho local do Docker** (`sync-docker-mirror.sh`, `rc.docker`,
+  `remove-docker.sh`) removido do repositório. O histórico do git mantém os
+  arquivos.
+
+### Ao atualizar da 0.5.0
+
+- `slackdep flatpak ...` deixa de existir: o comando agora responde
+  `Comando desconhecido`.
+- O `check-updates` não lista mais apps flatpak e não sai com código 100 por
+  causa deles.
+
 ## 0.5.0 — 2026-11-25
 
 ### Novos comandos
