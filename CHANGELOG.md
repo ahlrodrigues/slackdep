@@ -12,6 +12,10 @@
   instalados pelo slackpkg, pacotes compilados e instalados (com a origem,
   SlackBuild local ou SBo, e se foram pedidos ou são dependências) e pacotes
   recompilados.
+- Módulo flatpak 0.1.6: `slackdep flatpak menu` (como usuário) copia os apps do flatpak
+  para ~/.local/share/applications, para aparecerem no menu do KDE (que não lia os
+  links em /var/lib/flatpak/exports). Depois de install, remove e update, o módulo
+  lembra de rodar o comando.
 - Módulo flatpak 0.1.5: nome dos apps em ciano nos resultados de `search` (sem cor
   quando a saída não é colorida ou com `-color=off`).
 - Módulo flatpak 0.1.4: os resultados de `search` aparecem em blocos (nome e versão,
