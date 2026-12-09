@@ -1341,7 +1341,7 @@ install_built() {
 }
 
 execute_plan() {
-	local n bins=() reason left
+	local n bins=() reason left built=() rebuilt=() origin tgt
 	EXECUTING=1
 	hist_begin
 	for n in "${ORDER[@]}"; do
@@ -1377,6 +1377,9 @@ execute_plan() {
 			if [ "${ACTION[$n]}" != rebuild ]; then
 				if [ -n "${IS_TARGET[$n]}" ]; then reason=explicit; else reason=dep; fi
 				reg_set "$n" "$reason"
+				built+=("$n")
+			else
+				rebuilt+=("$n")
 			fi
 			ACTION[$n]=done
 		else
@@ -1394,8 +1397,36 @@ execute_plan() {
 	done
 	EXECUTING=""
 	rm -f "$(RESUMEFILE)"
+	execute_summary "${bins[@]}" -- "${built[@]}" -- "${rebuilt[@]}"
 	echo
 	info "Concluído."
+}
+
+# Resumo do que foi feito (antes de "Concluído."). Recebe: binários, --,
+# instalados, --, recompilados.
+execute_summary() {
+	local -a bins=() built=() rebuilt=()
+	local sec=0 x n origin total
+	for x in "$@"; do
+		if [ "$x" = -- ]; then sec=$((sec + 1)); continue; fi
+		case $sec in 0) bins+=("$x") ;; 1) built+=("$x") ;; 2) rebuilt+=("$x") ;; esac
+	done
+	total=$(( ${#bins[@]} + ${#built[@]} + ${#rebuilt[@]} ))
+	echo
+	echo "Resumo:"
+	if [ "$total" -eq 0 ]; then
+		echo "  Nenhuma ação executada."
+		return 0
+	fi
+	[ ${#bins[@]} -gt 0 ] && echo "  Instalados como binário (slackpkg): ${bins[*]}"
+	for n in "${built[@]}"; do
+		origin=""; [ -n "${LOCAL_SB[$n]}" ] && origin=" (SlackBuild local)"
+		if [ -n "${IS_TARGET[$n]}" ]; then tgt="pedido"; else tgt="dependência"; fi
+		printf '  Compilado e instalado: %s %s%s, %s\n' "$n" "${I_VER[$n]}" "$origin" "$tgt"
+	done
+	for n in "${rebuilt[@]}"; do
+		printf '  Recompilado: %s %s\n' "$n" "${I_VER[$n]}"
+	done
 }
 
 #========================================================================

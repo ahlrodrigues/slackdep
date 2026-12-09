@@ -8,6 +8,10 @@
   SlackBuilds.org. Se escolher a upstream, o SlackBuild é copiado para
   `$WORKDIR/local` (ou `LOCALREPO`) e levado à versão nova com `bump`
   (baixa o fonte e calcula o MD5). Com `-dry_run=on`, só mostra a diferença.
+- Antes de "Concluído.", o slackdep mostra um resumo do que foi feito: binários
+  instalados pelo slackpkg, pacotes compilados e instalados (com a origem,
+  SlackBuild local ou SBo, e se foram pedidos ou são dependências) e pacotes
+  recompilados.
 - Corrigido: `$WORKDIR/local` passa a ser lido pelo repositório local mesmo com
   `LOCALREPO` vazio.
 - Após `module install`, o slackdep mostra o comando para instalar as
