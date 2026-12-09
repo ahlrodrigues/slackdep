@@ -12,6 +12,8 @@
   instalados pelo slackpkg, pacotes compilados e instalados (com a origem,
   SlackBuild local ou SBo, e se foram pedidos ou são dependências) e pacotes
   recompilados.
+- Módulo flatpak 0.1.5: nome dos apps em ciano nos resultados de `search` (sem cor
+  quando a saída não é colorida ou com `-color=off`).
 - Módulo flatpak 0.1.4: os resultados de `search` aparecem em blocos (nome e versão,
   ID, descrição), cada linha limitada à largura do terminal, em vez de colunas que
   se desalinhavam com IDs longos.
