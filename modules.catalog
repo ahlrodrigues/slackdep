@@ -7,4 +7,4 @@
 #
 # Formato igual ao de modules.conf: NOME URL TAG SHA256
 
-flatpak https://github.com/ahlrodrigues/slackdep-flatpak.git v0.1.0 5cbcf3c30ffd03eecf1a23dd92516d145624dd8635ccf341600db99620802ec0
+flatpak https://github.com/ahlrodrigues/slackdep-flatpak.git v0.1.1 e46f17329d3f923923a439548d5cf4ca9c9b01d21d1471be9e0c157f4c8fbca8

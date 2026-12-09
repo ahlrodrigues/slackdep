@@ -20,7 +20,7 @@
 - **Configuração:** `/etc/slackdep/modules.conf`, uma linha por módulo: `NOME URL TAG SHA256`. Nenhum módulo vem configurado por padrão.
 - **Catálogo oficial:** `modules.catalog`, instalado com o pacote em `/usr/libexec/slackdep/`, tem a linha de cada módulo oficial. Se o módulo não estiver em `modules.conf`, o `module install` mostra a linha do catálogo e pede confirmação. Só depois de a instalação ser confirmada a linha é gravada em `modules.conf`.
 - **SHA256:** hash de `module.info` seguido de `module.sh`, nessa ordem (`cat module.info module.sh | sha256sum`). É obrigatório. Se não bater, nada é instalado.
-- **Formato do módulo:** `module.info` com `PRGNAM`, `VERSION` e `DESCRIPTION` entre aspas, e `module.sh`. Nenhum outro arquivo é copiado.
+- **Formato do módulo:** `module.info` com `PRGNAM`, `VERSION` e `DESCRIPTION` entre aspas, e `module.sh`. Opcionalmente, `REQUIRES` lista pacotes SlackBuilds que o módulo precisa: se algum não estiver instalado, o `module install` mostra o comando `slackdep install NOME`. Nenhum outro arquivo é copiado.
 - **Fixação:** a tag é fixa, nunca um branch. O slackdep mostra o commit e informa se a tag tem assinatura GPG válida.
 - **Destino:** `/usr/libexec/slackdep/modules/NOME/`, com registro em `/var/lib/slackdep/modules/NOME`.
 - **Comandos de módulo:** um módulo instalado cria o comando `slackdep NOME`, que chama a função `module_NOME_run` definida no `module.sh`. Nenhum código do módulo roda antes disso, e o comando some com `module remove`.

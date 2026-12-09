@@ -2,6 +2,12 @@
 
 ## Não lançado
 
+- Após `module install`, o slackdep mostra o comando para instalar as
+  dependências do módulo (`REQUIRES` no `module.info`) que ainda não estão no
+  sistema. Ex.: `slackdep install flatpak`.
+- Checagem de versão do próprio slackdep passa a consultar o GitHub
+  (`SELF_URL`), que é público. O endereço do Forgejo exige login.
+
 ### Novos comandos
 
 | Comando | Para quê |

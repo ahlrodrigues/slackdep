@@ -3266,6 +3266,20 @@ module_list() {
 	fi
 }
 
+# Dependências do módulo (REQUIRES no module.info) que ainda não estão
+# instaladas: mostra o comando para instalar cada uma.
+module_hint_requires() {
+	local req missing=()
+	req=$(sed -n 's/^REQUIRES="\(.*\)"$/\1/p' "$1")
+	for r in $req; do
+		compgen -G "$ROOT/var/log/packages/$r-[0-9]*" >/dev/null || missing+=("$r")
+	done
+	[ ${#missing[@]} -gt 0 ] || return 0
+	echo
+	echo "Para usar o módulo $2, instale antes:"
+	for r in "${missing[@]}"; do echo "  slackdep install $r"; done
+}
+
 # Grava a linha do catálogo em modules.conf (só depois da confirmação final)
 module_record_line() {
 	mkdir -p "$CONF"
@@ -3344,6 +3358,7 @@ commit=$commit
 installed=$(date +%F)
 EOF
 	info "Módulo $name $mver instalado em $MODULES_DIR/$name."
+	module_hint_requires "$MODULES_DIR/$name/module.info" "$name"
 }
 
 module_remove() {

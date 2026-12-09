@@ -803,6 +803,9 @@ Nenhum módulo vem configurado por padrão. O pacote traz um catálogo oficial
 `module install` mostra a linha do catálogo, pede confirmação e só depois de
 instalar a grava em `modules.conf`.
 
+Se o módulo precisar de pacotes SlackBuilds (`REQUIRES`), a instalação mostra o
+comando `slackdep install` para cada um que faltar.
+
 Depois de instalado, o módulo cria o comando `slackdep NOME`. Por exemplo,
 `slackdep flatpak list`. O comando some com `slackdep module remove NOME`.
 
