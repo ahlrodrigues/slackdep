@@ -344,6 +344,7 @@ o slackpkg não tem:
 | `check-upstream [pacote...\|all]` | compara instalado, SlackBuild e a versão publicada pelo autor |
 | `bump pacote [versão]` | leva um SlackBuild local para a versão nova |
 | `self-updating [list\|on\|off\|add pacote...\|remove pacote...]` | gerencia `SELF_UPDATING`: apps que se atualizam sozinhos (`add`/`remove` exigem root) |
+| `module list\|install\|remove` | módulos opcionais, listados em `modules.conf` (veja [Módulos](#módulos)) |
 | `version` | versão instalada e se há versão nova publicada |
 | `config` | configurações em uso e o que foi lido do slackpkg |
 
@@ -772,6 +773,35 @@ CHECKLIBS_IGNORE="vscodium obs-studio:libluajit-5.1.so.2"
 
 ---
 
+## Módulos
+
+Módulos são recursos opcionais, distribuídos separadamente do núcleo. Só são
+instalados quando você pede.
+
+| Comando | O que faz |
+|---|---|
+| `module list` | módulos instalados e os configurados em `modules.conf` |
+| `module install NOME...` | baixa, verifica e instala (com confirmação); exige root |
+| `module remove NOME...` | remove (com confirmação); exige root |
+
+Os módulos ficam listados em `/etc/slackdep/modules.conf`, uma linha por
+módulo:
+
+```
+NOME URL TAG SHA256
+```
+
+- `TAG` é uma tag fixa do repositório git do módulo, nunca um branch.
+- `SHA256` é o hash de `module.info` seguido de `module.sh`:
+  `cat module.info module.sh | sha256sum`. Se não bater, nada é instalado.
+
+Antes de instalar, o slackdep mostra nome, versão, descrição, fonte, commit e
+se a tag tem assinatura GPG válida. Com `-dry_run=on`, só baixa e verifica.
+
+Nenhum módulo vem configurado por padrão.
+
+---
+
 ## Versão do próprio slackdep
 
 `slackdep version` e `slackdep check-updates` avisam quando existe versão
@@ -796,6 +826,7 @@ ignorada em silêncio no `check-updates`.
 | `/etc/slackdep/aliases` | aliases de dependências |
 | `/etc/slackdep/upstream` | origem da versão upstream de cada pacote |
 | `/etc/slackdep/buildopts` | opções de compilação por pacote |
+| `/etc/slackdep/modules.conf` | módulos disponíveis (`NOME URL TAG SHA256`) |
 | `/var/lib/slackdep/resume` | plano pendente após uma falha |
 | `/var/lib/slackdep/history` | histórico de transações |
 | `/var/lib/slackdep/trees/<árvore>/` | clone raso da árvore |

@@ -1,5 +1,20 @@
 # Histórico de mudanças
 
+## Não lançado
+
+### Novos comandos
+
+| Comando | Para quê |
+|---|---|
+| `module list` | mostra os módulos instalados e os configurados em `modules.conf` |
+| `module install NOME...` | baixa um módulo (tag fixa), confere o SHA256, mostra os dados e instala depois de confirmar (exige root; com `-dry_run=on` só verifica) |
+| `module remove NOME...` | remove um módulo instalado, com confirmação (exige root) |
+
+- Configuração nova `/etc/slackdep/modules.conf` (`NOME URL TAG SHA256`). Nenhum
+  módulo vem configurado por padrão.
+- Por enquanto o comando só instala e registra os módulos: nenhum código de
+  módulo é executado.
+
 ## 0.6.0 — 2026-12-09
 
 ### Remoções
@@ -9,8 +24,8 @@
   parte do pacote, então o comando `flatpak`, a checagem de atualizações
   flatpak no `check-updates` e o `flatpak-functions.sh` foram removidos. A
   integração volta como módulo, quando a distribuição de módulos existir (ver
-  `SPEC.md`). Quem usava `flatpak.list` pode manter o arquivo; ele não é mais
-  lido.
+  `SPEC.md`). `/etc/slackdep/flatpak.list` continua sendo a lista de apps e
+  será lido pelo módulo.
 - **Espelho local do Docker** (`sync-docker-mirror.sh`, `rc.docker`,
   `remove-docker.sh`) removido do repositório. O histórico do git mantém os
   arquivos.

@@ -209,6 +209,8 @@ system_setup() {
 	case "$CMD" in
 		install|reinstall|upgrade|upgrade-all|remove|depfix|resume|install-template|remove-template|undo)
 			[ "$DRY_RUN" = on ] || { need_root; take_lock; } ;;
+		module)
+			[ "${ARGS[0]:-list}" = list ] || [ "$DRY_RUN" = on ] || { need_root; take_lock; } ;;
 		clean-cache)
 			[ "$DRY_RUN" = on ] && [ "${ARGS[0]}" = old ] || { need_root; take_lock; } ;;
 		mark)
@@ -264,6 +266,8 @@ Comandos:
   config                 configurações em uso e o que foi lido do slackpkg
   self-updating [list|on|off|add p...|remove p...]
                          apps que se atualizam sozinhos (SELF_UPDATING)
+  module list|install|remove nome...
+                         módulos opcionais, listados em modules.conf
   help                   ajuda completa
 EOF
 }
@@ -297,6 +301,7 @@ Arquivos:
   $WORKDIR/deps/    arquivos .dep baixados dos repositórios do slackpkg+
   $WORKDIR/history  histórico de transações (history, undo)
   $LOGDIR/    logs de compilação
+  $CONF/modules.conf   módulos disponíveis (NOME URL TAG SHA256)
   $CACHEDIR/  fontes e pacotes gerados
 EOF
 }
@@ -3205,4 +3210,131 @@ cmd_route() {
 		esac
 		echo "pkg $a"
 	done
+}
+
+#========================================================================
+# 12. MÓDULOS (slackdep module list|install|remove; ver SPEC.md)
+#========================================================================
+# Um módulo tem module.info e module.sh. Em $CONF/modules.conf cada linha é:
+#   NOME URL TAG SHA256
+# SHA256 é o hash de module.info seguido de module.sh, nessa ordem.
+# Nenhum código de módulo roda por enquanto: o comando só baixa, verifica,
+# instala e registra. Executar comandos de módulo vem depois.
+
+MODULES_DIR=${MODULES_DIR:-$LIBDIR/modules}
+
+module_conf_line() {
+	[ -r "$CONF/modules.conf" ] || return 1
+	awk -v n="$1" '
+		/^[ \t]*(#|$)/ { next }
+		$1 == n { print; found = 1; exit }
+		END { exit !found }' "$CONF/modules.conf"
+}
+
+module_reg_get() { sed -n "s/^$2=//p" "$WORKDIR/modules/$1" 2>/dev/null; }
+
+module_list() {
+	local f n any=0
+	echo "Módulos instalados:"
+	for f in "$WORKDIR"/modules/*; do
+		[ -f "$f" ] || continue
+		n=${f##*/}; any=1
+		printf '  %-16s %-10s tag %s, instalado em %s\n' "$n" \
+			"$(module_reg_get "$n" version)" "$(module_reg_get "$n" tag)" \
+			"$(module_reg_get "$n" installed)"
+	done
+	[ $any = 1 ] || echo "  (nenhum)"
+	echo
+	echo "Módulos configurados em $CONF/modules.conf:"
+	if [ -r "$CONF/modules.conf" ]; then
+		awk '/^[ \t]*(#|$)/ { next } { printf "  %-16s %s (tag %s)\n", $1, $2, $3 }' "$CONF/modules.conf"
+	else
+		echo "  (arquivo ausente)"
+	fi
+}
+
+module_install() {
+	local name=$1 line url tag sha work commit got mver mprg mdesc sig="sem assinatura"
+	[[ $name =~ ^[a-z0-9][a-z0-9_-]*$ ]] || die "Nome de módulo inválido: $name"
+	command -v git >/dev/null || die "git não encontrado: é preciso para baixar módulos."
+	line=$(module_conf_line "$name") || die "Módulo '$name' não está em $CONF/modules.conf."
+	read -r _ url tag sha _ <<<"$line"
+	[ -n "$url" ] && [ -n "$tag" ] && [ -n "$sha" ] ||
+		die "Linha inválida para '$name' em $CONF/modules.conf (NOME URL TAG SHA256)."
+
+	work=$TMPDIR/module-$name
+	info "Baixando o módulo $name ($tag) de $url"
+	git init -q "$work" &&
+		git -C "$work" fetch -q --depth 1 "$url" "refs/tags/$tag" &&
+		git -C "$work" -c advice.detachedHead=false checkout -q --detach FETCH_HEAD ||
+		die "não foi possível baixar a tag $tag de $url."
+	commit=$(git -C "$work" rev-parse HEAD)
+
+	[ -f "$work/module.info" ] && [ -f "$work/module.sh" ] ||
+		die "o módulo $name não tem module.info e module.sh."
+	got=$(cat "$work/module.info" "$work/module.sh" | sha256sum | cut -d' ' -f1)
+	[ "$got" = "$sha" ] || die "SHA256 não confere para $name (esperado $sha, obtido $got). Nada foi instalado."
+
+	mprg=$(sed -n 's/^PRGNAM="\(.*\)"$/\1/p' "$work/module.info")
+	mver=$(sed -n 's/^VERSION="\(.*\)"$/\1/p' "$work/module.info")
+	mdesc=$(sed -n 's/^DESCRIPTION="\(.*\)"$/\1/p' "$work/module.info")
+	[ "$mprg" = "$name" ] || die "module.info declara PRGNAM='$mprg', esperado '$name'."
+	git -C "$work" verify-tag "$tag" >/dev/null 2>&1 && sig="assinada, GPG válida"
+
+	echo
+	echo "Módulo:    $name $mver"
+	echo "Descrição: $mdesc"
+	echo "Fonte:     $url"
+	echo "Tag:       $tag (commit ${commit:0:12}), $sig"
+	echo "SHA256:    confere com $CONF/modules.conf"
+	echo
+
+	if [ "$DRY_RUN" = on ]; then
+		echo "${c_yel}Simulação (-dry_run=on):${c_off} o módulo foi baixado só para verificação;"
+		echo "nada foi instalado em $MODULES_DIR."
+		return 0
+	fi
+	ask "Instalar o módulo $name $mver?" n || { echo "Cancelado."; return 0; }
+
+	rm -rf "$MODULES_DIR/$name"
+	mkdir -p "$MODULES_DIR/$name" "$WORKDIR/modules"
+	install -m644 "$work/module.info" "$work/module.sh" "$MODULES_DIR/$name/"
+	cat > "$WORKDIR/modules/$name" <<EOF
+name=$name
+version=$mver
+source=$url
+tag=$tag
+commit=$commit
+installed=$(date +%F)
+EOF
+	info "Módulo $name $mver instalado em $MODULES_DIR/$name."
+}
+
+module_remove() {
+	local name=$1
+	[[ $name =~ ^[a-z0-9][a-z0-9_-]*$ ]] || die "Nome de módulo inválido: $name"
+	[ -d "$MODULES_DIR/$name" ] || [ -f "$WORKDIR/modules/$name" ] ||
+		die "Módulo '$name' não está instalado."
+	if [ "$DRY_RUN" = on ]; then
+		echo "Simulação (-dry_run=on): o módulo $name seria removido."
+		dry_run_end
+		return 0
+	fi
+	ask "Remover o módulo $name?" n || { echo "Cancelado."; return 0; }
+	rm -rf "$MODULES_DIR/$name"
+	rm -f "$WORKDIR/modules/$name"
+	info "Módulo $name removido."
+}
+
+cmd_module() {
+	local sub=${ARGS[0]:-list} n
+	case "$sub" in
+		list) module_list ;;
+		install|remove)
+			[ ${#ARGS[@]} -ge 2 ] || die "Uso: slackdep module $sub NOME..."
+			for n in "${ARGS[@]:1}"; do
+				if [ "$sub" = install ]; then module_install "$n"; else module_remove "$n"; fi
+			done ;;
+		*) die "Uso: slackdep module list|install NOME...|remove NOME..." ;;
+	esac
 }
