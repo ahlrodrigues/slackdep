@@ -49,3 +49,38 @@ Manter um repositório local, no formato de repositório Slackware, com a releas
 - **Chave GPG.** Sem chave definida, o `CHECKSUMS.md5` fica sem assinatura, e o slackdep precisa decidir se aceita o repositório assim.
 - **Teste de promoção.** Ainda não definido o teste que a nova versão precisa passar (por exemplo, subir o `dockerd` e rodar um contêiner de teste) antes da promoção.
 - **Teste real.** O sincronizador ainda não foi executado contra o servidor oficial. A primeira execução deve ser feita em um diretório de teste.
+
+## Núcleo e módulos (decidido em 2026-11-27)
+
+### Princípio
+- **Núcleo:** tudo o que é preciso para gerenciar pacotes SlackBuilds: resolução de dependências pelos arquivos `.dep`, instalar, atualizar, remover, simulação, atualizações seletivas, recompilação de dependentes, verificação de bibliotecas quebradas e exportação/importação com templates do slackpkg. O núcleo é a única parte enviada ao SlackBuilds.org.
+- **Módulos:** recursos opcionais, instalados explicitamente com `slackdep module install <nome>`. Um módulo é distribuído separadamente do núcleo. Sem esse comando, o módulo não baixa nada e nenhum código dele roda.
+
+### Fontes de pacotes
+- **Ponce** e **Alien Bob** são árvores de SlackBuilds, tratadas do mesmo jeito que a do SBo: entram pela configuração e não são módulos. O SlackBuilds.org continua como padrão.
+- Ainda não confirmado: se os scripts do Alien Bob (ex.: `flatpak.SlackBuild`) trazem `.info` e `.dep` no formato do SlackBuilds.org. Se não trouxerem, será preciso um adaptador para essa fonte.
+- A submissão ao SlackBuilds.org não é afetada: o slackdep consome esses scripts, não os submete.
+
+### Flatpak
+- **Instalar o próprio Flatpak:** feito pelo núcleo, pelo SlackBuilds.org, pela resolução normal de `.dep`. Não por `curl`. Nome do pacote e lista `REQUIRES` precisam ser conferidos no repositório do SlackBuilds.org antes de depender disso.
+- **Gerenciar os pacotes Flatpak:** módulo `slackdep module install flatpak` (planejado). Lista, instala, atualiza e remove apps chamando o comando `flatpak` do sistema. Adiciona o remote Flathub só quando o usuário pede.
+- **Status:** plano por enquanto. Os comandos `flatpak` da 0.5.0 continuam no núcleo até a refatoração ser feita.
+
+### Docker
+- O módulo segue as regras desta própria seção (espelho local, binários oficiais do `download.docker.com`, `CHECKSUMS.md5` assinado quando houver chave, nunca fazer downgrade, contrato de instalar, atualizar e remover descrito acima).
+- O código do módulo Docker vem do GitHub. Os binários continuam vindo de `download.docker.com`.
+
+### Distribuição dos módulos
+- Antes de instalar ou atualizar um módulo, o slackdep deve:
+  - fixar o módulo em uma tag ou commit, nunca em um branch móvel;
+  - verificar a assinatura da tag ou commit, ou um checksum publicado, quando a fonte fornecer;
+  - mostrar ao usuário nome, fonte e versão do módulo, e pedir confirmação antes de instalar.
+
+### Por que módulos
+- As diretrizes do SlackBuilds.org não proíbem explicitamente binários pré-compilados nem passos de download. Exigem que o campo `DOWNLOAD` aponte para tarballs de código-fonte e rejeitam submissões que incluam código-fonte. Manter os recursos com binários fora do núcleo é uma precaução, não uma regra confirmada.
+
+### Questões em aberto
+- Qual método de assinatura ou checksum cada fonte fornece (tags, commits assinados ou arquivos de checksum).
+- Se os mantenedores aceitam o gerenciamento de Flatpak no núcleo. Decidir após o retorno da primeira submissão.
+- Formato dos scripts do Alien Bob (`.info` e `.dep`) e o adaptador necessário.
+- Se a distribuição dos módulos precisa de repositório próprio ou de um SlackBuild.
