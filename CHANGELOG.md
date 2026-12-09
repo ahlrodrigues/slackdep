@@ -12,6 +12,8 @@
   instalados pelo slackpkg, pacotes compilados e instalados (com a origem,
   SlackBuild local ou SBo, e se foram pedidos ou são dependências) e pacotes
   recompilados.
+- Módulo flatpak 0.1.3: `search` procura só no nome e no ID do app; `--all`
+  inclui a descrição (a busca do flatpak trazia muitos resultados sem relação).
 - Módulo flatpak 0.1.2: `search` e `info` adicionam o remote `flathub` sozinhos
   quando rodados como root (sem root, mostram como fazer); `list` avisa quando não
   há apps instalados.
