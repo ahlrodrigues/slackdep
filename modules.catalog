@@ -1,0 +1,10 @@
+# modules.catalog
+#
+# Catálogo oficial de módulos do slackdep. Vem com o pacote e não é
+# configuração: "slackdep module install NOME" usa a linha daqui quando o
+# módulo ainda não está em /etc/slackdep/modules.conf. Antes de gravar, o
+# slackdep mostra a linha e pede confirmação.
+#
+# Formato igual ao de modules.conf: NOME URL TAG SHA256
+
+flatpak https://github.com/ahlrodrigues/slackdep-flatpak.git v0.1.0 5cbcf3c30ffd03eecf1a23dd92516d145624dd8635ccf341600db99620802ec0

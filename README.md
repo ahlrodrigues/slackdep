@@ -798,7 +798,10 @@ NOME URL TAG SHA256
 Antes de instalar, o slackdep mostra nome, versão, descrição, fonte, commit e
 se a tag tem assinatura GPG válida. Com `-dry_run=on`, só baixa e verifica.
 
-Nenhum módulo vem configurado por padrão.
+Nenhum módulo vem configurado por padrão. O pacote traz um catálogo oficial
+(`modules.catalog`): se o módulo não estiver em `modules.conf`,
+`module install` mostra a linha do catálogo, pede confirmação e só depois de
+instalar a grava em `modules.conf`.
 
 Depois de instalado, o módulo cria o comando `slackdep NOME`. Por exemplo,
 `slackdep flatpak list`. O comando some com `slackdep module remove NOME`.

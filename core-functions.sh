@@ -3235,6 +3235,15 @@ module_conf_line() {
 		END { exit !found }' "$CONF/modules.conf"
 }
 
+# Linha do módulo no catálogo oficial, distribuído com o slackdep
+module_catalog_line() {
+	[ -r "$LIBDIR/modules.catalog" ] || return 1
+	awk -v n="$1" '
+		/^[ \t]*(#|$)/ { next }
+		$1 == n { print; found = 1; exit }
+		END { exit !found }' "$LIBDIR/modules.catalog"
+}
+
 module_reg_get() { sed -n "s/^$2=//p" "$WORKDIR/modules/$1" 2>/dev/null; }
 
 module_list() {
@@ -3257,11 +3266,33 @@ module_list() {
 	fi
 }
 
+# Grava a linha do catálogo em modules.conf (só depois da confirmação final)
+module_record_line() {
+	mkdir -p "$CONF"
+	[ -e "$CONF/modules.conf" ] ||
+		echo "# /etc/slackdep/modules.conf (módulos instalados com slackdep module install)" > "$CONF/modules.conf"
+	echo "$1" >> "$CONF/modules.conf"
+	info "Linha adicionada a $CONF/modules.conf."
+}
+
 module_install() {
-	local name=$1 line url tag sha work commit got mver mprg mdesc sig="sem assinatura"
+	local name=$1 line url tag sha work commit got mver mprg mdesc sig="sem assinatura" pending=
 	[[ $name =~ ^[a-z0-9][a-z0-9_-]*$ ]] || die "Nome de módulo inválido: $name"
 	command -v git >/dev/null || die "git não encontrado: é preciso para baixar módulos."
-	line=$(module_conf_line "$name") || die "Módulo '$name' não está em $CONF/modules.conf."
+	if ! line=$(module_conf_line "$name"); then
+		line=$(module_catalog_line "$name") ||
+			die "Módulo '$name' não está em $CONF/modules.conf nem no catálogo oficial."
+		echo "O módulo $name não está em $CONF/modules.conf. O catálogo oficial traz:"
+		echo "  $line"
+		echo
+		if [ "$DRY_RUN" = on ]; then
+			echo "Simulação: a linha seria adicionada a $CONF/modules.conf."
+		else
+			ask "Usar esta linha, baixar o módulo $name e instalar depois?" n ||
+				{ echo "Cancelado."; return 0; }
+			pending=$line
+		fi
+	fi
 	read -r _ url tag sha _ <<<"$line"
 	[ -n "$url" ] && [ -n "$tag" ] && [ -n "$sha" ] ||
 		die "Linha inválida para '$name' em $CONF/modules.conf (NOME URL TAG SHA256)."
@@ -3299,6 +3330,7 @@ module_install() {
 		return 0
 	fi
 	ask "Instalar o módulo $name $mver?" n || { echo "Cancelado."; return 0; }
+	[ -n "$pending" ] && module_record_line "$pending"
 
 	rm -rf "$MODULES_DIR/$name"
 	mkdir -p "$MODULES_DIR/$name" "$WORKDIR/modules"

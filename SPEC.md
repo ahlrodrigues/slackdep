@@ -18,6 +18,7 @@
 - `slackdep module install NOME...`: baixa, verifica, mostra os dados e pede confirmação. Exige root (com `-dry_run=on` só baixa para verificar e não instala).
 - `slackdep module remove NOME...`: remove o módulo instalado, com confirmação. Exige root.
 - **Configuração:** `/etc/slackdep/modules.conf`, uma linha por módulo: `NOME URL TAG SHA256`. Nenhum módulo vem configurado por padrão.
+- **Catálogo oficial:** `modules.catalog`, instalado com o pacote em `/usr/libexec/slackdep/`, tem a linha de cada módulo oficial. Se o módulo não estiver em `modules.conf`, o `module install` mostra a linha do catálogo e pede confirmação. Só depois de a instalação ser confirmada a linha é gravada em `modules.conf`.
 - **SHA256:** hash de `module.info` seguido de `module.sh`, nessa ordem (`cat module.info module.sh | sha256sum`). É obrigatório. Se não bater, nada é instalado.
 - **Formato do módulo:** `module.info` com `PRGNAM`, `VERSION` e `DESCRIPTION` entre aspas, e `module.sh`. Nenhum outro arquivo é copiado.
 - **Fixação:** a tag é fixa, nunca um branch. O slackdep mostra o commit e informa se a tag tem assinatura GPG válida.

@@ -12,6 +12,9 @@
 
 - Configuração nova `/etc/slackdep/modules.conf` (`NOME URL TAG SHA256`). Nenhum
   módulo vem configurado por padrão.
+- `module install NOME` usa o catálogo oficial (`modules.catalog`, instalado
+  com o pacote) quando o módulo não está em `modules.conf`. Mostra a linha,
+  pede confirmação, e só depois de instalar grava a linha em `modules.conf`.
 - Um módulo instalado cria o comando `slackdep NOME`, que chama a função
   `module_NOME_run` do `module.sh`. Os comandos de módulo só existem depois de
   `module install` e somem com `module remove`.
