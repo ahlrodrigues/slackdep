@@ -12,6 +12,9 @@
   instalados pelo slackpkg, pacotes compilados e instalados (com a origem,
   SlackBuild local ou SBo, e se foram pedidos ou são dependências) e pacotes
   recompilados.
+- Módulo flatpak 0.1.7: `search` e `info` verificam a idade do catálogo (appstream) do
+  flathub. Se tiver mais de um dia, como root o módulo o atualiza; sem root, avisa como
+  atualizar. O limite é ajustável por `FLATPAK_CATALOG_MAX_AGE` (segundos).
 - Módulo flatpak 0.1.6: `slackdep flatpak menu` (como usuário) copia os apps do flatpak
   para ~/.local/share/applications, para aparecerem no menu do KDE (que não lia os
   links em /var/lib/flatpak/exports). Depois de install, remove e update, o módulo
