@@ -12,6 +12,9 @@
   instalados pelo slackpkg, pacotes compilados e instalados (com a origem,
   SlackBuild local ou SBo, e se foram pedidos ou são dependências) e pacotes
   recompilados.
+- Módulo flatpak 0.1.4: os resultados de `search` aparecem em blocos (nome e versão,
+  ID, descrição), cada linha limitada à largura do terminal, em vez de colunas que
+  se desalinhavam com IDs longos.
 - Módulo flatpak 0.1.3: `search` procura só no nome e no ID do app; `--all`
   inclui a descrição (a busca do flatpak trazia muitos resultados sem relação).
 - Módulo flatpak 0.1.2: `search` e `info` adicionam o remote `flathub` sozinhos
