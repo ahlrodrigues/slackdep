@@ -84,7 +84,7 @@ case "$CMD" in
 	upgrade|upgrade-all|check-updates|remove|orphans|download|mark|clean-cache|\
 	check-libs|depcheck|depfix|config|check-upstream|bump|resume|history|undo|\
 	generate-template|install-template|remove-template|self-updating|module|_route) ;;
-	*) die "Comando desconhecido: $CMD (veja: slackdep help)" ;;
+	*) module_installed "$CMD" || die "Comando desconhecido: $CMD (veja: slackdep help)" ;;
 esac
 
 system_setup
@@ -125,6 +125,7 @@ case "$CMD" in
 	self-updating) cmd_self_updating ;;
 	module)        cmd_module "${ARGS[@]}" ;;
 	_route)        need_args 1; cmd_route "${ARGS[@]}" ;;
+	*)             module_run_cmd "$CMD" "${ARGS[@]}" ;;
 esac
 
 cleanup "${EXIT_CODE:-0}"

@@ -22,7 +22,7 @@
 - **Formato do módulo:** `module.info` com `PRGNAM`, `VERSION` e `DESCRIPTION` entre aspas, e `module.sh`. Nenhum outro arquivo é copiado.
 - **Fixação:** a tag é fixa, nunca um branch. O slackdep mostra o commit e informa se a tag tem assinatura GPG válida.
 - **Destino:** `/usr/libexec/slackdep/modules/NOME/`, com registro em `/var/lib/slackdep/modules/NOME`.
-- **Estado atual:** o comando só instala e registra. Nenhum código de módulo é executado ainda. Os comandos de cada módulo (ex.: `slackdep flatpak`) virão depois.
+- **Comandos de módulo:** um módulo instalado cria o comando `slackdep NOME`, que chama a função `module_NOME_run` definida no `module.sh`. Nenhum código do módulo roda antes disso, e o comando some com `module remove`.
 
 ### Flatpak
 - **Instalar o próprio Flatpak:** continua sendo responsabilidade do núcleo, pela resolução normal de `.dep` do SlackBuilds.org. Nome e `REQUIRES` precisam ser conferidos no repositório antes de depender disso.

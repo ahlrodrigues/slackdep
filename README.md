@@ -800,6 +800,9 @@ se a tag tem assinatura GPG válida. Com `-dry_run=on`, só baixa e verifica.
 
 Nenhum módulo vem configurado por padrão.
 
+Depois de instalado, o módulo cria o comando `slackdep NOME`. Por exemplo,
+`slackdep flatpak list`. O comando some com `slackdep module remove NOME`.
+
 ---
 
 ## Versão do próprio slackdep

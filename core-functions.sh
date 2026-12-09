@@ -67,7 +67,11 @@ warn() { printf '%sAVISO:%s %s\n' "$c_yel" "$c_off" "$*" >&2; }
 die()  { printf '%sERRO:%s %s\n' "$c_red" "$c_off" "$*" >&2; cleanup 1; }
 
 cleanup() {
-	[ -n "$TMPDIR" ] && [ -d "$TMPDIR" ] && rm -rf "$TMPDIR"
+	# Só apaga o diretório criado por system_setup. Um TMPDIR herdado do
+	# ambiente nunca é apagado (um die antes do setup o alcançaria).
+	case "$TMPDIR" in
+		/tmp/slackdep.*) [ -d "$TMPDIR" ] && rm -rf "$TMPDIR" ;;
+	esac
 	exit "${1:-0}"
 }
 
@@ -3218,8 +3222,8 @@ cmd_route() {
 # Um módulo tem module.info e module.sh. Em $CONF/modules.conf cada linha é:
 #   NOME URL TAG SHA256
 # SHA256 é o hash de module.info seguido de module.sh, nessa ordem.
-# Nenhum código de módulo roda por enquanto: o comando só baixa, verifica,
-# instala e registra. Executar comandos de módulo vem depois.
+# O módulo instalado só roda quando o usuário chama o comando dele: slackdep NOME
+# (ver module_run_cmd).
 
 MODULES_DIR=${MODULES_DIR:-$LIBDIR/modules}
 
@@ -3337,4 +3341,20 @@ cmd_module() {
 			done ;;
 		*) die "Uso: slackdep module list|install NOME...|remove NOME..." ;;
 	esac
+}
+
+# Um módulo instalado cria o comando slackdep NOME, cujo ponto de entrada é
+# a função module_NOME_run (hífens viram _). Nomes inválidos nunca passam.
+module_installed() {
+	[[ $1 =~ ^[a-z0-9][a-z0-9_-]*$ ]] && [ -r "$MODULES_DIR/$1/module.sh" ]
+}
+
+module_run_cmd() {
+	local name=$1 fn
+	shift
+	module_installed "$name" || die "Módulo '$name' não está instalado."
+	fn="module_${name//-/_}_run"
+	. "$MODULES_DIR/$name/module.sh"
+	declare -F "$fn" >/dev/null || die "O módulo $name não define a função $fn."
+	"$fn" "$@"
 }

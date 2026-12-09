@@ -12,8 +12,13 @@
 
 - Configuração nova `/etc/slackdep/modules.conf` (`NOME URL TAG SHA256`). Nenhum
   módulo vem configurado por padrão.
-- Por enquanto o comando só instala e registra os módulos: nenhum código de
-  módulo é executado.
+- Um módulo instalado cria o comando `slackdep NOME`, que chama a função
+  `module_NOME_run` do `module.sh`. Os comandos de módulo só existem depois de
+  `module install` e somem com `module remove`.
+- Corrigido: um comando inválido (ex.: `slackdep naoexiste`) apagava o
+  `TMPDIR` herdado do ambiente, porque `cleanup` removia esse diretório antes
+  de o slackdep criar o seu. Agora só é apagado o diretório `/tmp/slackdep.*`
+  criado pelo próprio slackdep.
 
 ## 0.6.0 — 2026-12-09
 
